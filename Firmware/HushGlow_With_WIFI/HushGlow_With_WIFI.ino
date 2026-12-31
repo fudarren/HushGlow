@@ -111,7 +111,21 @@ void setupWiFi() {
     return;
   }
 
+  // WiFi.mode(WIFI_STA);
+  // WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
   WiFi.mode(WIFI_STA);
+
+  WiFi.onEvent(
+    [](WiFiEvent_t event, WiFiEventInfo_t info) {
+      Serial.printf(
+        "WiFi disconnect reason: %d\n",
+        info.wifi_sta_disconnected.reason
+      );
+    },
+    ARDUINO_EVENT_WIFI_STA_DISCONNECTED
+  );
+
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   wifiStarted = true;
@@ -121,22 +135,18 @@ void setupWiFi() {
 }
 
 void maintainWiFi(unsigned long now) {
-
   if (!wifiStarted) return;
 
-  bool connected = WiFi.status() == WL_CONNECTED;
+  wl_status_t status = WiFi.status();
+  bool connected = status == WL_CONNECTED;
 
   if (connected != wifiConnected) {
-
     wifiConnected = connected;
 
     if (wifiConnected) {
-
       Serial.print("WiFi connected | IP: ");
       Serial.println(WiFi.localIP());
-
     } else {
-
       Serial.println("WiFi disconnected");
     }
   }
@@ -146,8 +156,11 @@ void maintainWiFi(unsigned long now) {
 
     lastWiFiAttempt = now;
 
+    Serial.printf("WiFi status: %d\n", status);
     Serial.println("Reconnecting to WiFi...");
-    WiFi.reconnect();
+
+    WiFi.disconnect();
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   }
 }
 
