@@ -1,0 +1,18 @@
+[Unit]
+Description=HushGlow private telemetry backend
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 -B /opt/hushglow/telemetry_server.py --database /var/lib/hushglow/telemetry.sqlite3
+Restart=on-failure
+RestartSec=2s
+DynamicUser=yes
+StateDirectory=hushglow
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+
+[Install]
+WantedBy=multi-user.target

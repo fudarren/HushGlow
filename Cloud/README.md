@@ -1,0 +1,285 @@
+# Private telemetry backend
+
+This service runs on the HushGlow development VM using Python 3 and SQLite. It binds to `127.0.0.1:8080` only. It has no application authentication or TLS, so keep it private and use SSH through Identity-Aware Proxy (IAP). Do not open a firewall port or forward it to a public web server.
+
+The service stores the latest accepted snapshot for each device, including across service restarts. It does not store chart history or sort delayed uploads. Send readings in device order.
+
+## Start and stop after initial setup
+
+No file uploads or redeployment are needed for each session. Run these commands in local PowerShell (not in Cloud Shell). Use two windows: one for the tunnel and one for the dashboard. This assumes the Google Cloud CLI and Node.js 22.18 or newer are already installed.
+
+### Start a session
+
+1. In the first PowerShell window, start the VM if it is stopped.
+
+   ```powershell
+   gcloud.cmd compute instances start hushglow-dev --project=project-519404 --zone=us-central1-a
+   ```
+
+   If `gcloud.cmd` asks you to sign in, run `gcloud.cmd auth login` with the Google account that has access to the VM, then retry. If the VM is already running, skip the start command. The backend starts automatically when the VM boots.
+
+2. In that same window, open the IAP tunnel and leave it running. A silent terminal is expected. If SSH fails immediately after the VM boots, wait a minute and retry.
+
+   ```powershell
+   gcloud.cmd compute ssh hushglow-dev --project=project-519404 --zone=us-central1-a --tunnel-through-iap -- -N -L 127.0.0.1:18080:127.0.0.1:8080
+   ```
+
+3. In a second PowerShell window, verify the tunnel.
+
+   ```powershell
+   curl.exe --fail --show-error http://127.0.0.1:18080/healthz
+   ```
+
+   Continue when you see `{"status": "ok"}`. If the tunnel is running but the health check fails, confirm that the backend service is running on the VM.
+
+4. In the second window, open the repository root and start the dashboard.
+
+   ```powershell
+   cd Dashboard
+   ```
+
+   Run `npm.cmd ci` from this directory if dependencies are missing or the lockfile has changed. Then run:
+
+   ```powershell
+   $env:VITE_TELEMETRY_DEVICE_ID = 'vm-check'
+   npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
+   ```
+
+5. Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/). Verify that the header shows Google Cloud VM · Device: vm-check. Once the firmware is uploading, use its device ID in place of `vm-check` and restart Vite.
+
+### Stop a session
+
+1. Stop the local dashboard and tunnel. Press Ctrl+C in the Vite window, then Ctrl+C in the tunnel window. The VM and backend keep running.
+2. Stop the VM if nobody needs it. Run this in either PowerShell window after the prompt returns.
+
+   ```powershell
+   gcloud.cmd compute instances stop hushglow-dev --project=project-519404 --zone=us-central1-a
+   ```
+
+### Manage the backend without stopping the VM
+
+Open an SSH session from local PowerShell:
+
+```powershell
+gcloud.cmd compute ssh hushglow-dev --project=project-519404 --zone=us-central1-a --tunnel-through-iap
+```
+
+Once logged in, run the command you need:
+
+| Action                                                    | Command on the VM                                        |
+| --------------------------------------------------------- | -------------------------------------------------------- |
+| Check status                                              | `sudo systemctl status hushglow-telemetry --no-pager`    |
+| Start the backend                                         | `sudo systemctl start hushglow-telemetry`                |
+| Stop the backend until manually started or the VM reboots | `sudo systemctl stop hushglow-telemetry`                 |
+| Restart the backend                                       | `sudo systemctl restart hushglow-telemetry`              |
+| Read recent logs                                          | `sudo journalctl -u hushglow-telemetry -n 40 --no-pager` |
+
+Run `exit` to leave the SSH session. Stopping only the backend does not stop VM compute usage.
+
+## Deploy from Google Cloud Shell
+
+Use the existing project **357-Project** and VM **hushglow-dev**. Run one step at a time and stop if a command fails.
+
+1. In Google Cloud Console, select **357-Project** and open **Cloud Shell**. Open the Cloud Shell **More** menu, select **Upload**, and upload these three files from your local repository to your Cloud Shell home directory. Do not upload any credentials or firmware configuration.
+   - [telemetry_server.py](./telemetry_server.py)
+   - [hushglow-telemetry.service](./hushglow-telemetry.service)
+   - [telemetry-check.json](./telemetry-check.json)
+
+2. Verify the files and the VM's Python 3 and SQLite support:
+
+   ```bash
+   cd "$HOME"
+   ls -l telemetry_server.py hushglow-telemetry.service telemetry-check.json
+   ```
+
+   ```bash
+   gcloud compute ssh hushglow-dev --project=project-519404 --zone=us-central1-a \
+     --tunnel-through-iap \
+     --command='/usr/bin/python3 -c "import sqlite3, sys; print(sys.version.split()[0], sqlite3.sqlite_version)"'
+   ```
+
+3. Copy the application and service unit to the VM over IAP:
+
+   ```bash
+   gcloud compute scp telemetry_server.py hushglow-telemetry.service hushglow-dev:~/ \
+     --project=project-519404 --zone=us-central1-a --tunnel-through-iap
+   ```
+
+4. Install and start the service:
+
+   ```bash
+   gcloud compute ssh hushglow-dev --project=project-519404 --zone=us-central1-a \
+     --tunnel-through-iap \
+     --command='sudo install -D -m 0644 "$HOME/telemetry_server.py" /opt/hushglow/telemetry_server.py &&
+       sudo install -m 0644 "$HOME/hushglow-telemetry.service" /etc/systemd/system/hushglow-telemetry.service &&
+       sudo systemctl daemon-reload &&
+       sudo systemctl enable hushglow-telemetry &&
+       sudo systemctl restart hushglow-telemetry &&
+       sudo systemctl status hushglow-telemetry --no-pager'
+   ```
+
+   Look for `active (running)`. To diagnose a startup failure, use the same SSH command with `--command='sudo journalctl -u hushglow-telemetry -n 40 --no-pager'`.
+
+5. In your first Cloud Shell tab, open a tunnel and leave the command running. A silent terminal is expected:
+
+   ```bash
+   gcloud compute ssh hushglow-dev --project=project-519404 --zone=us-central1-a \
+     --tunnel-through-iap -- -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18080:127.0.0.1:8080
+   ```
+
+6. Open a second terminal tab with **+** in the same Cloud Shell session. Run:
+
+   ```bash
+   curl -fsS http://127.0.0.1:18080/healthz; echo
+   ```
+
+   Expect `{"status": "ok"}`. Then send the verification snapshot and read it back:
+
+   ```bash
+   curl -fsS -w '%{http_code}\n' -H 'Content-Type: application/json' \
+     --data-binary @"$HOME/telemetry-check.json" http://127.0.0.1:18080/api/telemetry
+   ```
+
+   ```bash
+   curl -fsS http://127.0.0.1:18080/api/telemetry/vm-check; echo
+   ```
+
+   Expect `204` from the write and JSON containing `"device_id": "vm-check"` and `"vehicles_on_road": 1` from the read. Close the tunnel with **Ctrl+C** in the first tab. The VM service remains running. The dashboard and ESP32 have not been connected by these steps.
+
+## Connect the dashboard from Windows
+
+The tunnel for the dashboard must run on the same computer as Vite, not in Cloud Shell. These steps do not add a public IP or firewall rule.
+
+1. If needed, [install the Google Cloud CLI for Windows](https://cloud.google.com/sdk/docs/install-sdk#windows). In a new local PowerShell window, sign in with the same Google account that has IAP access to the VM:
+
+   ```powershell
+   gcloud.cmd auth login
+   ```
+
+2. In that window, open the SSH tunnel and leave it running. A silent terminal is expected after login. If SSH asks you to create a key, accept the prompt.
+
+   ```powershell
+   gcloud.cmd compute ssh hushglow-dev --project=project-519404 --zone=us-central1-a --tunnel-through-iap -- -N -L 127.0.0.1:18080:127.0.0.1:8080
+   ```
+
+3. Open a second local PowerShell window at the repository root. Read the stored VM verification snapshot, then start the dashboard:
+
+   ```powershell
+   curl.exe --fail --show-error http://127.0.0.1:18080/api/telemetry/vm-check
+   ```
+
+   Continue only if the response contains `"device_id": "vm-check"`. Use Node.js 22.18 or newer. From the repository root, run `cd Dashboard`, then `npm.cmd ci` on first setup or when dependencies change. Start Vite from that directory:
+
+   ```powershell
+   $env:VITE_TELEMETRY_DEVICE_ID = 'vm-check'
+   npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
+   ```
+
+4. Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/). Look for **Google Cloud VM · Device: vm-check**, **1** vehicle on the road, and **1 / 3** streetlights on. The view stays unchanged until a newer reading for that device arrives. When firmware uploads are ready, set `VITE_TELEMETRY_DEVICE_ID` to the firmware device ID and restart Vite.
+
+Vite proxies only the reading URL to the local SSH tunnel. The browser does not need Google credentials or a direct network connection to the VM. If the dashboard reports a connection error, check the tunnel window and rerun the `curl.exe` command. Use Ctrl+C in each window to stop Vite and the tunnel when finished. This does not stop the VM or backend.
+
+## Firmware handoff: ESP32 to VM to dashboard
+
+The [ESP32 sketch](../Firmware/HushGlow_With_WIFI.ino) already acquires readings and prints one JSON snapshot per line at 115200 baud. The [USB bridge](./usb_bridge.py) forwards those snapshots without changing the sketch. The ESP32 stays plugged into the firmware teammate's computer; your dashboard can run on a different computer and use the same VM.
+
+### Firmware teammate: send readings over USB
+
+1. Get the repository files, install [Python for Windows](https://www.python.org/downloads/windows/) and the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install-sdk#windows), and ask the VM owner for **Compute OS Login** and **IAP-Secured Tunnel User** access. Make sure `hushglow-dev` and its backend service are running.
+2. Connect the ESP32 with a USB data cable. Flash the existing sketch if it is not already on the board. Leave `CLOUD_ENABLED` off: USB uploads do not need Wi-Fi, an endpoint, or credentials in the sketch. Close Arduino IDE's **Serial Monitor** and **Serial Plotter** so the bridge can open the COM port.
+3. In the first local PowerShell window, sign in with your own Google account (`gcloud.cmd auth login`, first time or if access has expired), then open the tunnel. Keep this window running:
+
+   ```powershell
+   gcloud.cmd compute ssh hushglow-dev --project=project-519404 --zone=us-central1-a --tunnel-through-iap -- -N -L 127.0.0.1:18080:127.0.0.1:8080
+   ```
+
+4. In a second local PowerShell window at the repository root, install the bridge dependency once and list the ports:
+
+   ```powershell
+   py -3 -m pip install -r .\Cloud\requirements-usb.txt
+   py -3 .\Cloud\usb_bridge.py --list-ports
+   ```
+
+   If you are unsure which port is the board, unplug it, list the ports, plug it back in, and list again. Use the port that appeared.
+5. Start the bridge, replacing **only** `COM5` with the board's port. Keep the bridge and tunnel running:
+
+   ```powershell
+   py -3 .\Cloud\usb_bridge.py --port COM5
+   ```
+
+   When you see `VM accepted telemetry for device hushglow-01.`, tell the dashboard operator the device ID printed in that message. If the bridge reports that the COM port is busy, close Serial Monitor or Serial Plotter and retry. If it reports a connection error, check the tunnel and VM service. The bridge attempts new readings after an outage; it does not queue or replay missed readings.
+6. To stop sending, press **Ctrl+C** in the bridge window and then in the tunnel window. This does not stop the VM or the dashboard operator's tunnel.
+
+### Dashboard operator: watch the ESP32 readings
+
+1. On your computer, open your own local PowerShell tunnel and leave it running. Skip this if your tunnel is already open:
+
+   ```powershell
+   gcloud.cmd compute ssh hushglow-dev --project=project-519404 --zone=us-central1-a --tunnel-through-iap -- -N -L 127.0.0.1:18080:127.0.0.1:8080
+   ```
+
+2. Stop Vite with **Ctrl+C** if it is running. From the repository root, change to `Dashboard`, install dependencies (`npm.cmd ci`) once if needed, then set the device ID your teammate reported and start Vite:
+
+   ```powershell
+   cd Dashboard
+   $env:VITE_TELEMETRY_DEVICE_ID = 'hushglow-01'
+   npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
+   ```
+
+3. Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/) and check that the header shows **Google Cloud VM** and the ESP32's device ID. Have your teammate trigger a vehicle pass or check that the chart's uptime advances. If the dashboard says there is no reading for the device, check the device ID and confirm that the bridge logged a successful upload. Both computers can use their own loopback port `18080`; they do not have to be on the same Wi-Fi network.
+
+### Troubleshoot by sending one Serial reading manually
+
+This checks a real device reading over USB using the existing private setup. It does not expose a public endpoint or test Wi-Fi uploads.
+
+1. Make sure `hushglow-dev` is running and the backend is active. On the Windows computer connected to the ESP32, use a Google account that has SSH access to the VM through IAP. Do not share SSH keys or use someone else's Google credentials.
+2. In your first local PowerShell window, open the tunnel and leave it running:
+
+   ```powershell
+   gcloud.cmd compute ssh hushglow-dev --project=project-519404 --zone=us-central1-a --tunnel-through-iap -- -N -L 127.0.0.1:18080:127.0.0.1:8080
+   ```
+
+3. Open Arduino IDE's **Serial Monitor** at **115200 baud** and copy one complete JSON line, starting with `{` and ending with `}`. Don't include diagnostic messages or timestamps printed by the monitor.
+4. In a second local PowerShell window at the repository root, paste the line when prompted. The commands submit it to the VM and read it back by its `device_id`.
+
+   ```powershell
+   $reading = Read-Host 'Paste one complete telemetry JSON line'
+   $device = (ConvertFrom-Json -InputObject $reading -ErrorAction Stop).device_id
+   if ($device -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$') { throw 'Invalid device_id' }
+   $endpoint = 'http://127.0.0.1:18080/api/telemetry'
+   $response = Invoke-WebRequest -UseBasicParsing -Method Post -Uri $endpoint `
+     -ContentType 'application/json' -Body $reading -ErrorAction Stop
+   $response.StatusCode
+   Invoke-RestMethod -Uri "$endpoint/$device" -ErrorAction Stop
+   ```
+
+   Expect `204` from the write and the same device and reading values from the read. If the POST returns `400`, compare the fields and types against the [firmware payload](../Firmware/HushGlow_With_WIFI.ino) and the [verification payload](./telemetry-check.json). Copy the full line, not just the fields shown on the dashboard.
+5. If Vite is already running with `vm-check`, stop it with **Ctrl+C**. In the second window, change to the dashboard directory and run `npm.cmd ci` if dependencies are not installed. Start the dashboard for the device you just read:
+
+   ```powershell
+   cd Dashboard
+   $env:VITE_TELEMETRY_DEVICE_ID = $device
+   npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
+   ```
+
+   Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/) and compare the device ID, vehicle count, and streetlight count with the posted JSON. For a live update check, leave Vite running and repeat step 4 in another PowerShell window with a newer line from the same ESP32. The chart needs distinct readings with increasing `uptime_ms` to draw a trend.
+
+### What remains for direct Wi-Fi uploads
+
+These steps are not needed for USB operation.
+
+1. **Agree on the device-facing endpoint with the VM owner.** The VM has no public IP, and the development HTTP service listens only on `127.0.0.1`. Neither that address nor the laptop's IAP tunnel URL works as `CLOUD_ENDPOINT` on the board. Do not expose this service directly or open port 8080. Direct uploads need a separate, authenticated HTTPS endpoint that the ESP32 can reach and that forwards authorized writes to the private backend.
+2. **Implement the upload in the firmware.** In coordination with the firmware teammate, update `publishToCloud()` to POST the JSON from `buildTelemetry()` with `Content-Type: application/json`. Use the device authentication agreed for the HTTPS endpoint, verify its server certificate, and keep credentials in the ignored `Firmware/config.h`. Keep network requests and retries from blocking lighting control. The backend expects the complete snapshot without renaming fields and returns `204` on success.
+3. **Verify on the board.** Use the actual firmware `device_id` in `VITE_TELEMETRY_DEVICE_ID`. Trigger a vehicle pass and confirm consecutive snapshots arrive on the VM and the dashboard updates without manual posts. No dashboard code change is needed if the payload format stays the same.
+
+## HTTP interface
+
+| Request                          | Successful response                                                                                 |
+| -------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `GET /healthz`                   | `200` with `{"status": "ok"}` when the database is readable                                         |
+| `POST /api/telemetry`            | `204` after storing a complete firmware snapshot, sent as `application/json`                        |
+| `GET /api/telemetry/<device_id>` | `200` with the latest firmware snapshot as a JSON object; `404` until the device has sent a reading |
+
+Device IDs may contain ASCII letters, digits, underscores, and hyphens, must start with a letter or digit, and are limited to 64 characters. Requests larger than 8 KiB are rejected. The database lives at `/var/lib/hushglow/telemetry.sqlite3` on the boot disk.
+
+Run the backend tests from the repository root with `py -3 -B -m unittest discover -s Cloud -p test_telemetry_server.py`. To run all backend and USB bridge tests, install `Cloud/requirements-usb.txt` first, then run `py -3 -B -m unittest discover -s Cloud`.
