@@ -15,7 +15,7 @@ The project aims to reduce unnecessary lighting energy consumption while maintai
 - **Clearance-confirmed counting:** Registers a vehicle only after a valid entry sequence and clearance of the inner sensor; exit counting requires clearance of the outer sensor.
 - **Fault recovery:** Cancels incomplete, repeated or ambiguous sensor sequences without resetting existing vehicle counts.
 - **Energy estimation:** Tracks estimated LED power consumption, cumulative energy and savings against continuous full-brightness operation.
-- **Cloud-ready telemetry:** Produces periodic JSON snapshots and supports authenticated HTTPS uploads to a configured cloud endpoint without blocking local lighting control.
+- **Telemetry snapshots:** Prints periodic JSON readings to Serial. Cloud uploads are planned.
 
 ## System Architecture
 
@@ -25,13 +25,13 @@ flowchart LR
     ESP --> LED["3 LED streetlights"]
     ESP --> T["Telemetry snapshots"]
     T --> S["Serial Monitor"]
-    T --> N["Background Wi-Fi / HTTPS client"]
-    N -.-> C["GCP ingestion API"]
-    C -.-> D["Cloud data storage"]
-    D -.-> W["React monitoring dashboard"]
+    T -.-> C["Private development ingestion endpoint"]
+    C --> D["SQLite on the development VM"]
+    D --> R["Private dashboard read endpoint"]
+    R -.-> W["React monitoring dashboard"]
 ```
 
-Solid arrows represent firmware functionality included in the current package. Dashed arrows represent the planned end-to-end cloud and dashboard integration. The ESP32 lighting controller operates independently of internet connectivity.
+Solid arrows show paths available now. Dashed arrows show the planned cloud integration. The ESP32 lighting controller operates independently of internet connectivity.
 
 ## Hardware Components
 
@@ -123,45 +123,54 @@ The baseline assumes all three LEDs remain on continuously for the same observat
 | Microcontroller | ESP32 |
 | Firmware | Arduino C/C++ |
 | Connectivity | Wi-Fi |
-| Network processing | FreeRTOS background task |
 | Data format | JSON |
-| Communication | HTTPS REST API |
+| Communication | Serial; HTTPS REST API planned |
 | Cloud platform | Google Cloud Platform (GCP) — integration pending |
-| Monitoring dashboard | React — planned integration |
+| Monitoring dashboard | React, TypeScript and Tailwind CSS |
 
 ## Repository Structure
 
 ```text
 HushGlow/
-├── firmware/
-│   └── HushGlow/
-│       ├── HushGlow.ino          # Sensor and lighting control
-│       ├── Settings.h           # Pin mappings and configuration
-│       ├── Network.cpp          # Wi-Fi and HTTPS communication
-│       ├── Network.h
-│       ├── Telemetry.cpp        # JSON serialization
-│       ├── Telemetry.h
-│       └── secrets.example.h    # Credential configuration template
-├── dashboard/                  # React application (integration target)
-├── cloud/                      # GCP backend (integration target)
-├── docs/
-│   ├── telemetry-contract.md
-│   └── validation.md
-├── .gitignore
-├── README-firmware.md
-└── README.md
+├── Firmware/                   # ESP32 sketch and configuration template
+├── Dashboard/                  # React dashboard and telemetry interface
+└── Cloud/                      # Private telemetry backend and VM deployment guide
 ```
 
-The firmware package includes the firmware, documentation and Git ignore rules. The `dashboard/` and `cloud/` directories are integration targets and are not included in that package.
+## Run the Dashboard Locally
 
-## Getting Started
+Use Node.js 22.18 or newer. From the repository root:
+
+```powershell
+cd Dashboard
+npm.cmd ci
+npm.cmd run dev
+```
+
+Open the local URL printed by Vite. On macOS or Linux, use `npm` instead of `npm.cmd`.
+
+Run `npm.cmd test` to check telemetry handling and `npm.cmd run build` to type-check and build the production bundle in `Dashboard/dist`.
+
+## Integrate the Dashboard with Telemetry
+
+Use the [VM deployment guide](./Cloud/README.md) to start and verify the backend. Then follow [Connect the dashboard from Windows](./Cloud/README.md#connect-the-dashboard-from-windows) to select a device and read its latest snapshot through IAP.
+
+For later sessions, use [Start and stop after initial setup](./Cloud/README.md#start-and-stop-after-initial-setup). You do not need to run the initial deployment again.
+
+For the ESP32 handoff, see [Firmware handoff: ESP32 to VM to dashboard](./Cloud/README.md#firmware-handoff-esp32-to-vm-to-dashboard). It covers forwarding real Serial readings from the firmware teammate's computer and showing them on the dashboard through the private VM.
+
+The [VM adapter](./Dashboard/src/vmTelemetry.ts) polls `GET /api/telemetry/<device_id>` and validates the response against [`Telemetry`](./Dashboard/src/telemetry.ts). Keep IR and LED flags as numeric `0` or `1`, and `wifi_connected` as a boolean. Send `uptime_ms` in milliseconds, power in watts, energy in watt-hours, and savings as a percentage (0–100). The dashboard converts units for display. Send readings in device order: a lower uptime resets the chart.
+
+To use a different backend, implement `TelemetrySource` and pass it as `source` in [`main.tsx`](./Dashboard/src/main.tsx); the views do not need to change. Its `subscribe` method delivers complete readings or display-safe errors and returns a cleanup function to stop I/O and callbacks. Do not expose the private backend directly to the internet; a public deployment needs an authenticated HTTPS entry point.
+
+## Run the ESP32 Prototype
 
 ### 1. Prerequisites
 
 - Arduino IDE with the Espressif ESP32 board package installed
 - ESP32 development board and the listed hardware components
 - USB data cable
-- Wi-Fi network and deployed HTTPS ingestion API for optional cloud operation
+- Wi-Fi network if testing optional Wi-Fi connectivity
 
 No additional third-party Arduino libraries are required by the supplied firmware.
 
@@ -169,34 +178,18 @@ No additional third-party Arduino libraries are required by the supplied firmwar
 
 1. Clone or download the repository.
 2. Assemble the circuit according to the pin configuration above.
-3. Open `firmware/HushGlow/HushGlow.ino` in Arduino IDE. Keep the adjacent header and source files in the same folder.
+3. Copy `Firmware/config.example.h` to `Firmware/config.h`. Open `Firmware/HushGlow_With_WIFI.ino` in Arduino IDE and keep the configuration header with the sketch.
 4. Select the appropriate ESP32 board and serial port.
 5. Upload the firmware and open the Serial Monitor at **115200 baud**.
 6. With the road initially empty, test the sensor sequences in both directions.
 
 The firmware runs in standalone mode by default. No Wi-Fi credentials or cloud configuration are required to test its lighting behaviour and serial telemetry.
 
-### 3. Configure Wi-Fi and Cloud Integration
+### 3. Test Wi-Fi Connectivity (Optional)
 
-Copy `firmware/HushGlow/secrets.example.h` to `firmware/HushGlow/secrets.h` and configure:
+Set `WIFI_ENABLED`, `WIFI_SSID` and `WIFI_PASSWORD` in `Firmware/config.h`. The sketch reports Wi-Fi connectivity in its Serial snapshots. Leave `CLOUD_ENABLED` off: the upload function is a placeholder.
 
-| Setting | Description |
-| --- | --- |
-| `WIFI_ENABLED` | Enable Wi-Fi connectivity |
-| `WIFI_SSID` | Wi-Fi network name |
-| `WIFI_PASSWORD` | Wi-Fi password |
-| `CLOUD_ENABLED` | Enable HTTPS telemetry uploads |
-| `CLOUD_ENDPOINT` | Deployed HTTPS ingestion endpoint |
-| `CLOUD_DEVICE_TOKEN` | Device-specific authentication token |
-| `CLOUD_ROOT_CA` | Verified CA certificate for the endpoint |
-
-Test Wi-Fi with cloud uploads disabled first. After deploying the ingestion API, enable cloud uploads and verify that telemetry is accepted by the backend.
-
-The ESP32 uses certificate-validated HTTPS and sends JSON with a bearer token. The backend must independently validate the token, record UTC receipt time and deduplicate snapshots using `(device_id, boot_id, sequence)`.
-
-**Never commit `secrets.h`, Wi-Fi credentials, device tokens or service-account private keys to GitHub.** Keep credentials out of the frontend as well.
-
-For detailed integration instructions, see [Firmware Setup](README-firmware.md) and the [Telemetry Contract](docs/telemetry-contract.md).
+**Never commit `config.h`, Wi-Fi credentials, device tokens or service-account private keys to GitHub.** Keep credentials out of the frontend as well.
 
 ## Telemetry and Analytics
 
@@ -211,13 +204,13 @@ The firmware captures a telemetry snapshot approximately once per second.
 | Vehicle speed | Latest confirmed entry speed by direction |
 | Returns and warnings | Possible U-turns and detection anomalies |
 | Energy and savings | Estimated instantaneous power, cumulative energy and savings |
-| Device status | Device ID, boot ID, uptime, sequence and Wi-Fi status |
+| Device status | Device ID, uptime and Wi-Fi status |
 
-These metrics support planned dashboard visualisations of traffic flow, occupancy, lighting activity and estimated energy efficiency. Refer to the [Telemetry Contract](docs/telemetry-contract.md) for the exact JSON schema and field definitions.
+The dashboard uses these field names for traffic flow, occupancy, lighting activity and estimated energy efficiency. See `buildTelemetry` in the [ESP32 sketch](./Firmware/HushGlow_With_WIFI.ino) for the firmware JSON format.
 
 ## Validation and Limitations
 
-The firmware's local logic has passed host-side simulated tests using mock Arduino/ESP32 interfaces, including bidirectional entry and exit, clearance confirmation, warning recovery and energy calculations. Physical ESP32 testing and live GCP endpoint validation are still required.
+Physical ESP32 testing and live GCP endpoint validation are still required.
 
 - Individual vehicles must generate distinct IR detection edges; continuously blocked sensors can make vehicle counts ambiguous.
 - Speed is estimated at the entrance and is not continuously measured within the lighting zone. Stops or sudden acceleration may affect predicted activation timing.
@@ -226,20 +219,16 @@ The firmware's local logic has passed host-side simulated tests using mock Ardui
 - Offline telemetry is not durably buffered; intermediate snapshots may be replaced, and cumulative counters reset on reboot.
 - The prototype is intended for controlled academic demonstrations, not deployment as a certified public-road lighting controller.
 
-See [Validation Status](docs/validation.md) for the scope of firmware testing.
-
 ## Project Status
 
 | Component | Status |
 | --- | --- |
 | Vehicle detection and occupancy tracking | Implemented in firmware |
 | Adaptive LED sequence and energy estimation | Implemented in firmware |
-| Wi-Fi and secure HTTPS telemetry client | Implemented; hardware and live network verification pending |
-| GCP ingestion, storage and dashboard integration | In progress / planned |
-
-## Documentation
-
-- [Firmware setup and configuration](README-firmware.md)
-- [Telemetry API contract](docs/telemetry-contract.md)
-- [Validation status](docs/validation.md)
+| Wi-Fi and Serial JSON telemetry | Implemented; hardware verification pending |
+| Monitoring dashboard and telemetry interface | Implemented |
+| Private ingestion and latest-reading storage | Implemented |
+| Dashboard access to the private VM | Implemented for local development through IAP |
+| USB firmware telemetry forwarding | Implemented; physical ESP32 verification pending |
+| Direct Wi-Fi firmware uploads | Planned |
 
