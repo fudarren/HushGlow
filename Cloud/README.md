@@ -1,8 +1,8 @@
-# Private telemetry backend
+# MQTT telemetry on Google Cloud
 
-This service runs on the HushGlow development VM using Python 3 and SQLite. It binds to `127.0.0.1:8080` only. It has no application authentication or TLS, so keep it private and use SSH through Identity-Aware Proxy (IAP). Do not open a firewall port or forward it to a public web server.
+The ESP32 publishes directly over Wi-Fi to the VM's authenticated Mosquitto listener on TCP `8883`. A separate subscriber delivers snapshots to the Python/SQLite API on `127.0.0.1:8080`. The dashboard reads the API through SSH via Identity-Aware Proxy (IAP). Never expose port `8080` or allow direct public SSH.
 
-The service stores the latest accepted snapshot and hourly traffic totals on the VM's persistent disk, so stopping and restarting the VM does not erase them. The VM does not receive readings while stopped. The API window is the current UTC hour plus the previous 23, based on the clock when you request it: older buckets age out and downtime shows as missing coverage, not zero traffic. Closing the dashboard alone does not affect collection while the VM is running and the active MQTT or USB bridge is still sending. Send readings in device order.
+The service stores the latest snapshot and traffic history on the VM's persistent disk. Stopping the VM preserves saved data but stops collection. The 24-hour window keeps moving, so downtime shows as missing coverage, not zero traffic. Closing the dashboard does not affect collection while the board, broker, and subscriber are running.
 
 ## Start and stop after initial setup
 
@@ -16,7 +16,7 @@ No file uploads or redeployment are needed for each session. Run these commands 
    gcloud.cmd compute instances start hushglow-dev --project=project-519404 --zone=us-central1-a
    ```
 
-   If `gcloud.cmd` asks you to sign in, run `gcloud.cmd auth login` with the Google account that has access to the VM, then retry. If the VM is already running, skip the start command. The backend starts automatically when the VM boots.
+   If `gcloud.cmd` asks you to sign in, run `gcloud.cmd auth login` with the Google account that has access to the VM, then retry. If the VM is already running, skip the start command. Mosquitto, the subscriber, and the API start automatically when the VM boots.
 
 2. In that same window, open the IAP tunnel and leave it running. A silent terminal is expected. If SSH fails immediately after the VM boots, wait a minute and retry.
 
@@ -41,11 +41,11 @@ No file uploads or redeployment are needed for each session. Run these commands 
    Run `npm.cmd ci` from this directory if dependencies are missing or the lockfile has changed. Then run:
 
    ```powershell
-   $env:VITE_TELEMETRY_DEVICE_ID = 'vm-check'
+   $env:VITE_TELEMETRY_DEVICE_ID = 'hushglow-01'
    npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
    ```
 
-5. Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/) and verify that the **Live overview** shows readings. Once the firmware is uploading, use its device ID in place of `vm-check` and restart Vite.
+5. Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/) and verify that the **Live overview** shows readings. Use `vm-check` only with the sample snapshot in the API setup below.
 
 ### Stop a session
 
@@ -73,6 +73,8 @@ Once logged in, run the command you need:
 | Stop the backend until manually started or the VM reboots | `sudo systemctl stop hushglow-telemetry`                 |
 | Restart the backend                                       | `sudo systemctl restart hushglow-telemetry`              |
 | Read recent logs                                          | `sudo journalctl -u hushglow-telemetry -n 40 --no-pager` |
+| Check the broker and MQTT subscriber                      | `sudo systemctl status mosquitto hushglow-mqtt --no-pager` |
+| Read MQTT subscriber logs                                 | `sudo journalctl -u hushglow-mqtt -n 40 --no-pager` |
 
 Run `exit` to leave the SSH session. Stopping only the backend does not stop VM compute usage.
 
@@ -179,140 +181,42 @@ The tunnel for the dashboard must run on the same computer as Vite, not in Cloud
 
 Vite proxies the latest-reading and hourly-traffic URLs to the local SSH tunnel. The browser does not need Google credentials or a direct network connection to the VM. If the dashboard reports a connection error, check the tunnel window and rerun the `curl.exe` command. Use Ctrl+C in each window to stop Vite and the tunnel when finished. This does not stop the VM or backend.
 
-## Firmware handoff: ESP32 to VM to dashboard
+## Deploy the MQTT broker and subscriber
 
-The [ESP32 sketch](../Firmware/HushGlow_With_WIFI.ino) already acquires readings and prints one JSON snapshot per line at 115200 baud. The [USB bridge](./usb_bridge.py) forwards those snapshots without changing the sketch. The ESP32 stays plugged into the firmware teammate's computer; your dashboard can run on a different computer and use the same VM.
+The [ESP32 sketch](../Firmware/HushGlow_With_WIFI/HushGlow_With_WIFI.ino) publishes one JSON snapshot per second using MQTT 3.1.1 over TLS, with QoS 0 and retain off. The board needs only Wi-Fi and power after flashing. Serial is available for diagnostics, not cloud transport. Readings may be missed during outages.
 
-### Firmware teammate: send readings over USB
+On a fresh Debian 13 telemetry VM, deploy the API first. Reserve and attach a static external IPv4; keep inbound MQTT closed during setup. The static address can incur charges and is embedded in the broker certificate, so keep it assigned. Run the following in local PowerShell. Skip the reserve and attach commands if the deployment already has its address.
 
-1. Get the repository files, install [Python for Windows](https://www.python.org/downloads/windows/) and the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install-sdk#windows), and ask the VM owner for **Compute OS Login** and **IAP-Secured Tunnel User** access. Make sure `hushglow-dev` and its backend service are running.
-2. Connect the ESP32 with a USB data cable. Flash the existing sketch if it is not already on the board. Leave `CLOUD_ENABLED` off: USB uploads do not need Wi-Fi, an endpoint, or credentials in the sketch. Close Arduino IDE's **Serial Monitor** and **Serial Plotter** so the bridge can open the COM port.
-3. In the first local PowerShell window, sign in with your own Google account (`gcloud.cmd auth login`, first time or if access has expired), then open the tunnel. Keep this window running:
+```powershell
+gcloud.cmd compute addresses create hushglow-mqtt-ip --project=project-519404 --region=us-central1
+$ip = gcloud.cmd compute addresses describe hushglow-mqtt-ip --project=project-519404 --region=us-central1 --format='value(address)'
+gcloud.cmd compute instances add-access-config hushglow-dev --project=project-519404 --zone=us-central1-a --network-interface=nic0 --address=$ip
+```
 
-   ```powershell
-   gcloud.cmd compute ssh hushglow-dev --project=project-519404 --zone=us-central1-a --tunnel-through-iap -- -N -L 127.0.0.1:18080:127.0.0.1:8080
-   ```
+From the repository root, upload the setup files over IAP and install the broker:
 
-4. In a second local PowerShell window at the repository root, install the bridge dependency once and list the ports:
+```powershell
+$vm = @('--project=project-519404', '--zone=us-central1-a', '--tunnel-through-iap')
+gcloud.cmd compute ssh hushglow-dev @vm --command 'mkdir -m 700 hushglow-mqtt-setup'
+gcloud.cmd compute scp @vm .\Cloud\install_mqtt.sh .\Cloud\hushglow-mqtt.conf .\Cloud\hushglow-mqtt.acl .\Cloud\hushglow-mqtt.service .\Cloud\mqtt_bridge.py 'hushglow-dev:hushglow-mqtt-setup'
+$install = "cd hushglow-mqtt-setup && sed -i 's/\r$//' install_mqtt.sh hushglow-mqtt.conf hushglow-mqtt.acl hushglow-mqtt.service && sudo apt-get update && sudo apt-get install -y mosquitto python3-paho-mqtt openssl && sudo bash install_mqtt.sh $ip"
+gcloud.cmd compute ssh hushglow-dev @vm --command $install
+gcloud.cmd compute ssh hushglow-dev @vm --command 'systemctl is-active mosquitto hushglow-mqtt hushglow-telemetry && sudo journalctl -u hushglow-mqtt -n 10 --no-pager'
+```
 
-   ```powershell
-   py -3 -m pip install -r .\Cloud\requirements-usb.txt
-   py -3 .\Cloud\usb_bridge.py --list-ports
-   ```
+Stop if any command fails. Look for `Subscribed to hushglow/hushglow-01/telemetry` before allowing ingress. Use the hotspot's public CIDR as `$source` if it is stable. Otherwise, allow changing hotspot IPs on the authenticated TLS listener only:
 
-   If you are unsure which port is the board, unplug it, list the ports, plug it back in, and list again. Use the port that appeared.
-5. Start the bridge, replacing **only** `COM5` with the board's port. Keep the bridge and tunnel running:
+```powershell
+$source = '0.0.0.0/0'
+gcloud.cmd compute firewall-rules create hushglow-allow-mqtt-tls --project=project-519404 --network=hushglow-vpc --direction=INGRESS --allow=tcp:8883 --source-ranges=$source --target-tags=hushglow-mqtt-tls
+gcloud.cmd compute instances add-tags hushglow-dev --project=project-519404 --zone=us-central1-a --tags=hushglow-mqtt-tls
+```
 
-   ```powershell
-   py -3 .\Cloud\usb_bridge.py --port COM5
-   ```
-
-   When you see `VM accepted telemetry for device hushglow-01.`, tell the dashboard operator the device ID printed in that message. If the bridge reports that the COM port is busy, close Serial Monitor or Serial Plotter and retry. If it reports a connection error, check the tunnel and VM service. The bridge attempts new readings after an outage; it does not queue or replay missed readings.
-6. To stop sending, press **Ctrl+C** in the bridge window and then in the tunnel window. This does not stop the VM or the dashboard operator's tunnel.
-
-### Dashboard operator: watch the ESP32 readings
-
-1. On your computer, open your own local PowerShell tunnel and leave it running. Skip this if your tunnel is already open:
-
-   ```powershell
-   gcloud.cmd compute ssh hushglow-dev --project=project-519404 --zone=us-central1-a --tunnel-through-iap -- -N -L 127.0.0.1:18080:127.0.0.1:8080
-   ```
-
-2. Stop Vite with **Ctrl+C** if it is running. From the repository root, change to `Dashboard`, install dependencies (`npm.cmd ci`) once if needed, then set the device ID your teammate reported and start Vite:
-
-   ```powershell
-   cd Dashboard
-   $env:VITE_TELEMETRY_DEVICE_ID = 'hushglow-01'
-   npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
-   ```
-
-3. Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/) and verify that the **Live overview** shows readings. Have your teammate trigger a vehicle pass and watch for a change in **Road status** or **Road activity**. If the dashboard says there is no reading for the device, check the device ID and confirm that the bridge logged a successful upload. Both computers can use their own loopback port `18080`; they do not have to be on the same Wi-Fi network.
-
-### Troubleshoot by sending one Serial reading manually
-
-This checks a real device reading over USB using the existing private setup. It does not expose a public endpoint or test Wi-Fi uploads.
-
-1. Make sure `hushglow-dev` is running and the backend is active. On the Windows computer connected to the ESP32, use a Google account that has SSH access to the VM through IAP. Do not share SSH keys or use someone else's Google credentials.
-2. In your first local PowerShell window, open the tunnel and leave it running:
-
-   ```powershell
-   gcloud.cmd compute ssh hushglow-dev --project=project-519404 --zone=us-central1-a --tunnel-through-iap -- -N -L 127.0.0.1:18080:127.0.0.1:8080
-   ```
-
-3. Open Arduino IDE's **Serial Monitor** at **115200 baud** and copy one complete JSON line, starting with `{` and ending with `}`. Don't include diagnostic messages or timestamps printed by the monitor.
-4. In a second local PowerShell window at the repository root, paste the line when prompted. The commands submit it to the VM and read it back by its `device_id`.
-
-   ```powershell
-   $reading = Read-Host 'Paste one complete telemetry JSON line'
-   $device = (ConvertFrom-Json -InputObject $reading -ErrorAction Stop).device_id
-   if ($device -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$') { throw 'Invalid device_id' }
-   $endpoint = 'http://127.0.0.1:18080/api/telemetry'
-   $response = Invoke-WebRequest -UseBasicParsing -Method Post -Uri $endpoint `
-     -ContentType 'application/json' -Body $reading -ErrorAction Stop
-   $response.StatusCode
-   Invoke-RestMethod -Uri "$endpoint/$device" -ErrorAction Stop
-   ```
-
-   Expect `204` from the write and the same device and reading values from the read. If the POST returns `400`, compare the fields and types against the [firmware payload](../Firmware/HushGlow_With_WIFI.ino) and the [verification payload](./telemetry-check.json). Copy the full line, not just the fields shown on the dashboard.
-5. If Vite is already running with `vm-check`, stop it with **Ctrl+C**. In the second window, change to the dashboard directory and run `npm.cmd ci` if dependencies are not installed. Start the dashboard for the device you just read:
-
-   ```powershell
-   cd Dashboard
-   $env:VITE_TELEMETRY_DEVICE_ID = $device
-   npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
-   ```
-
-   Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/) and compare the vehicle and streetlight counts with the posted JSON. For a live update check, leave Vite running and repeat step 4 in another PowerShell window with a newer line from the same ESP32. The chart needs distinct readings with increasing `uptime_ms` to draw a trend.
-
-### Direct MQTT uploads
-
-The ESP32 sends one JSON snapshot per second over MQTT 3.1.1 with TLS, QoS 0 and retain off. The VM subscriber forwards each fresh snapshot to the telemetry API on loopback. Offline readings can be missed. Run one ingestion path per device to keep readings in order.
-
-**GCP partner**
-
-1. Provide a TLS MQTT broker reachable from the board's Wi-Fi and from the VM. A managed broker works with the private VM when the VM has outbound access to it. Keep the existing HTTP API bound to loopback.
-2. Create a device account with publish access only to `hushglow/hushglow-01/telemetry` and a separate VM account with subscribe access to that topic. Give the board owner the broker DNS name, TLS port (default 8883), topic, issuing root CA in PEM format, and device credentials through a private channel.
-3. After deploying the existing telemetry service, copy `mqtt_bridge.py` and `hushglow-mqtt.service` from this directory to the VM. From the directory containing the copies, run:
-
-   ```bash
-   sudo install -m 0644 mqtt_bridge.py /opt/hushglow/mqtt_bridge.py
-   sudo install -m 0644 hushglow-mqtt.service /etc/systemd/system/
-   sudo python3 -m venv /opt/hushglow/mqtt-venv
-   sudo /opt/hushglow/mqtt-venv/bin/pip install paho-mqtt==2.1.0
-   sudo install -m 0600 /dev/null /etc/hushglow-mqtt.env
-   sudoedit /etc/hushglow-mqtt.env
-   ```
-
-   Install the distribution's Python venv package first if needed. Create the environment file once. Enter the subscriber account details:
-
-   ```ini
-   MQTT_HOST=your-broker-hostname
-   MQTT_PORT=8883
-   MQTT_USERNAME=your-vm-subscriber
-   MQTT_PASSWORD="your-subscriber-password"
-   DEVICE_ID=hushglow-01
-   MQTT_TOPIC=hushglow/hushglow-01/telemetry
-   ```
-
-   For a private CA, also set `MQTT_CA_FILE` to the path of its service-readable PEM file. Otherwise the subscriber uses the VM's system trust store.
-
-   ```bash
-   sudo systemctl daemon-reload
-   sudo systemctl enable --now hushglow-mqtt
-   sudo journalctl -u hushglow-mqtt -n 20 --no-pager
-   ```
-
-**Board owner**
-
-In `Firmware/HushGlow_With_WIFI/config.h`, set `WIFI_ENABLED` and `CLOUD_ENABLED` to true. Fill in Wi-Fi credentials and the device's MQTT settings from the partner. Put the full PEM certificate, including its boundary lines, inside a C++ raw string such as `R"PEM(...)PEM"` for `MQTT_ROOT_CA`. The board needs DNS and network time for TLS. Flash the sketch and look for `MQTT connected` on Serial.
-
-**Acceptance check**
-
-Stop the laptop USB bridge, power the ESP32 from a separate USB supply with Wi-Fi enabled, and trigger a sensor. On the VM, run `curl -fsS http://127.0.0.1:8080/api/telemetry/hushglow-01` twice a few seconds apart. Verify advancing `uptime_ms` and the expected change in traffic counts. Select `hushglow-01` in the dashboard configuration.
+The API stays on loopback and SSH stays restricted to IAP. The installer refuses to overwrite existing credentials. The broker certificate is valid for one year; renew it with the same CA and IP before expiry. Keep the CA signing key private.
 
 ## Enable traffic trends on an existing VM
 
-This backend update enables hourly trends and the 24-hour road-activity line chart. It uses the existing SQLite disk, preserves the latest readings and does not require changes to the firmware, USB bridge, firewall, or service unit. The line chart stores at most one occupancy/light reading per second per device and starts collecting after the update; the existing hourly totals cannot backfill it. Restarting the service briefly interrupts reads and uploads, so coordinate with the firmware teammate.
+The backend stores hourly trends and the 24-hour road-activity series on its SQLite disk. The line chart stores at most one occupancy/light reading per second per device. Occupancy history cannot be reconstructed from hourly entry totals. Restarting the API briefly interrupts reads and ingestion.
 
 Run these steps in **local PowerShell** from the repository root, using the branch that contains the updated dashboard and [backend](./telemetry_server.py). Keep the same PowerShell window open so the staging and backup paths are available. Stop if a step fails.
 
@@ -379,4 +283,4 @@ Hourly counts use increases in the firmware's directional entry counters, groupe
 
 Device IDs may contain ASCII letters, digits, underscores, and hyphens, must start with a letter or digit, and are limited to 64 characters. Requests larger than 8 KiB are rejected. The database lives at `/var/lib/hushglow/telemetry.sqlite3` on the boot disk.
 
-Run the backend tests from the repository root with `py -3 -B -m unittest discover -s Cloud -p test_telemetry_server.py`. To run all backend and USB bridge tests, install `Cloud/requirements-usb.txt` first, then run `py -3 -B -m unittest discover -s Cloud`.
+Run the backend tests from the repository root with `py -3 -B -m unittest discover -s Cloud -p test_telemetry_server.py`.
