@@ -15,7 +15,7 @@ The project aims to reduce unnecessary lighting energy consumption while maintai
 - **Clearance-confirmed counting:** Registers a vehicle only after a valid entry sequence and clearance of the inner sensor; exit counting requires clearance of the outer sensor.
 - **Fault recovery:** Cancels incomplete, repeated or ambiguous sensor sequences without resetting existing vehicle counts.
 - **Energy estimation:** Tracks estimated LED power consumption, cumulative energy and savings against continuous full-brightness operation.
-- **Telemetry snapshots:** Prints periodic JSON readings to Serial. The ESP32 can also publish them over MQTT with TLS.
+- **Telemetry snapshots:** The ESP32 publishes JSON directly over Wi-Fi using MQTT with TLS. Serial output is available for local diagnostics.
 
 ## System Architecture
 
@@ -159,7 +159,7 @@ Use the [VM deployment guide](./Cloud/README.md) to start and verify the backend
 
 For later sessions, use [Start and stop after initial setup](./Cloud/README.md#start-and-stop-after-initial-setup). You do not need to run the initial deployment again.
 
-For the ESP32 handoff, see [Firmware handoff: ESP32 to VM to dashboard](./Cloud/README.md#firmware-handoff-esp32-to-vm-to-dashboard). It covers forwarding real Serial readings from the firmware teammate's computer and showing them on the dashboard through the private VM.
+The ESP32 publishes readings directly to Mosquitto over Wi-Fi using MQTT over TLS. The dashboard reads stored telemetry through the private VM API.
 
 The [VM adapter](./Dashboard/src/vmTelemetry.ts) polls `GET /api/telemetry/<device_id>` and validates the response against [`Telemetry`](./Dashboard/src/telemetry.ts). Keep IR and LED flags as numeric `0` or `1`, and `wifi_connected` as a boolean. Send `uptime_ms` in milliseconds, power in watts, energy in watt-hours, and savings as a percentage (0–100). The dashboard converts units for display. Send readings in device order: a lower uptime resets the chart.
 
@@ -178,7 +178,7 @@ To use a different backend, implement `TelemetrySource` and pass it as `source` 
 - Arduino IDE with the Espressif ESP32 board package installed
 - ESP32 development board and the listed hardware components
 - USB data cable
-- Wi-Fi network if testing optional Wi-Fi connectivity
+- Wi-Fi network or hotspot for MQTT telemetry
 
 No additional third-party Arduino libraries are required by the supplied firmware.
 
@@ -193,9 +193,9 @@ No additional third-party Arduino libraries are required by the supplied firmwar
 
 The firmware runs in standalone mode by default. No Wi-Fi credentials or cloud configuration are required to test its lighting behaviour and serial telemetry.
 
-### 3. Test Wi-Fi Connectivity (Optional)
+### 3. Send Telemetry over Wi-Fi
 
-Set `WIFI_ENABLED`, `WIFI_SSID` and `WIFI_PASSWORD` in `Firmware/HushGlow_With_WIFI/config.h`. The sketch reports Wi-Fi connectivity in its Serial snapshots. For MQTT, follow the [broker and firmware setup](./Cloud/README.md#direct-mqtt-uploads).
+Enable Wi-Fi and cloud publishing in the local configuration header and configure a TLS-enabled broker using the [firmware configuration template](./Firmware/HushGlow_With_WIFI/config.example.h). Once configured and flashed, the ESP32 only needs power and Wi-Fi to send telemetry.
 
 **Never commit `config.h`, Wi-Fi credentials, device tokens or service-account private keys to GitHub.** Keep credentials out of the frontend as well.
 
@@ -218,7 +218,7 @@ The dashboard uses these field names for traffic flow, occupancy, lighting activ
 
 ## Validation and Limitations
 
-Physical ESP32 testing and live GCP endpoint validation are still required.
+Test telemetry verified delivery through the GCP broker and subscriber to the private API.
 
 - Individual vehicles must generate distinct IR detection edges; continuously blocked sensors can make vehicle counts ambiguous.
 - Speed is estimated at the entrance and is not continuously measured within the lighting zone. Stops or sudden acceleration may affect predicted activation timing.
@@ -233,10 +233,8 @@ Physical ESP32 testing and live GCP endpoint validation are still required.
 | --- | --- |
 | Vehicle detection and occupancy tracking | Implemented in firmware |
 | Adaptive LED sequence and energy estimation | Implemented in firmware |
-| Wi-Fi and Serial JSON telemetry | Implemented; hardware verification pending |
+| Serial JSON telemetry | Available for local diagnostics |
 | Monitoring dashboard and telemetry interface | Implemented |
 | Private ingestion and latest-reading storage | Implemented |
 | Dashboard access to the private VM | Implemented for local development through IAP |
-| USB firmware telemetry forwarding | Implemented; physical ESP32 verification pending |
-| Direct Wi-Fi MQTT uploads | Implemented; board-to-broker verification pending |
-
+| Direct Wi-Fi MQTT uploads | TLS broker and subscriber deployed |

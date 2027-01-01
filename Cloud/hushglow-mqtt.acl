@@ -1,0 +1,5 @@
+user hushglow-device
+topic write hushglow/hushglow-01/telemetry
+
+user hushglow-subscriber
+topic read hushglow/hushglow-01/telemetry
