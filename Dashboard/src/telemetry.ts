@@ -34,7 +34,30 @@ export interface Telemetry {
 
 export interface TelemetrySource {
   readonly label: string;
+  readonly loadTraffic?: (signal: AbortSignal) => Promise<TrafficHistory>;
+  readonly loadActivity?: (after: number | undefined, signal: AbortSignal) => Promise<ActivityHistory>;
   subscribe(onSample: (sample: Telemetry) => void, onError: (error: Error) => void): () => void;
+}
+
+export type ActivitySample = readonly [time: number, uptime: number, vehicles: number, lights: number];
+
+export interface ActivityHistory {
+  device_id: string;
+  now_ms: number;
+  points: readonly ActivitySample[];
+}
+
+export interface TrafficHour {
+  hour_ms: number;
+  entries_ltr: number;
+  entries_rtl: number;
+  observed_ms: number;
+}
+
+export interface TrafficHistory {
+  device_id: string;
+  current_hour_ms: number;
+  hours: TrafficHour[];
 }
 
 function isSignal(value: unknown): boolean {

@@ -1,4 +1,5 @@
 import { isTelemetry, type Telemetry, type TelemetrySource } from './telemetry.ts';
+import { isActivityHistory, isTrafficHistory } from './traffic.ts';
 
 const DEVICE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const POLL_DELAY_MS = 1000;
@@ -32,6 +33,31 @@ async function readLatest(deviceId: string, signal: AbortSignal, request: typeof
 export function createVmTelemetrySource(deviceId: string, request: typeof fetch = fetch): TelemetrySource {
   return {
     label: 'Google Cloud VM',
+    async loadActivity(after, signal) {
+      if (!DEVICE_ID.test(deviceId)) throw new Error('Set a valid telemetry device ID to load road activity.');
+      const query = after === undefined ? '' : `?after=${after}`;
+      const response = await request(`/api/activity/${deviceId}${query}`, { signal, cache: 'no-store' });
+      if (response.status === 404) throw new Error('The VM backend must be updated to show 24-hour road activity.');
+      if (!response.ok) throw new Error(`Road activity returned HTTP ${response.status}.`);
+      const history: unknown = await response.json();
+      if (!isActivityHistory(history, deviceId, after)) throw new Error('The VM returned invalid road activity.');
+      return history;
+    },
+    async loadTraffic(signal) {
+      if (!DEVICE_ID.test(deviceId)) throw new Error('Set a valid telemetry device ID to load traffic history.');
+      const response = await request(`/api/traffic/${deviceId}`, { signal, cache: 'no-store' });
+      if (response.status === 404) throw new Error('Traffic history is unavailable. Update the VM backend to enable it.');
+      if (!response.ok) throw new Error(`Traffic history returned HTTP ${response.status}.`);
+      let history: unknown;
+      try {
+        history = await response.json();
+      } catch (error) {
+        if (error instanceof SyntaxError) throw new Error('The VM did not return JSON traffic history.');
+        throw error;
+      }
+      if (!isTrafficHistory(history, deviceId)) throw new Error('The VM returned invalid traffic history.');
+      return history;
+    },
     subscribe(onSample, onError) {
       if (!DEVICE_ID.test(deviceId)) {
         onError(new Error('Set VITE_TELEMETRY_DEVICE_ID to a valid device ID.'));

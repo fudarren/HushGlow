@@ -7,10 +7,16 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import re
 import sqlite3
+from time import time
+from urllib.parse import parse_qs
 
 
 DEVICE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 MAX_BODY_BYTES = 8192
+HOUR_MS = 3_600_000
+TRAFFIC_HOURS = 24
+ACTIVITY_WINDOW_MS = 24 * HOUR_MS
+MAX_SAMPLE_GAP_MS = 10_000
 SIGNALS = ("ir1", "ir2", "ir3", "ir4", "led1", "led2", "led3")
 COUNTERS = (
     "uptime_ms", "vehicles_on_road", "pending_entries", "vehicles_ltr",
@@ -52,6 +58,42 @@ def decode_snapshot(body):
     return {field: data[field] for field in fields}
 
 
+def record_traffic(db, snapshot, received_ms):
+    device = snapshot["device_id"]
+    counters = (snapshot["uptime_ms"], snapshot["entries_ltr"], snapshot["entries_rtl"])
+    previous = db.execute(
+        "SELECT received_ms, uptime_ms, entries_ltr, entries_rtl FROM traffic_cursor WHERE device_id = ?",
+        (device,),
+    ).fetchone()
+    if previous is not None and counters == previous[1:]:
+        return
+
+    hour = received_ms // HOUR_MS * HOUR_MS
+    if previous is not None:
+        elapsed = received_ms - previous[0]
+        uptime_delta, left, right = (new - old for new, old in zip(counters, previous[1:]))
+        # Do not allocate unknown counts across gaps, reboots, or hour boundaries.
+        if (0 < elapsed <= MAX_SAMPLE_GAP_MS and 0 < uptime_delta <= MAX_SAMPLE_GAP_MS
+                and previous[0] >= hour and left >= 0 and right >= 0):
+            db.execute(
+                """INSERT INTO traffic_hours VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(device_id, hour_ms) DO UPDATE SET
+                       entries_ltr = traffic_hours.entries_ltr + excluded.entries_ltr,
+                       entries_rtl = traffic_hours.entries_rtl + excluded.entries_rtl,
+                       observed_ms = min(?, traffic_hours.observed_ms + excluded.observed_ms)""",
+                (device, hour, left, right, elapsed, HOUR_MS),
+            )
+    if previous is None or previous[0] < hour:
+        db.execute("DELETE FROM traffic_hours WHERE hour_ms < ?", (hour - (TRAFFIC_HOURS - 1) * HOUR_MS,))
+    db.execute(
+        """INSERT INTO traffic_cursor VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(device_id) DO UPDATE SET received_ms = excluded.received_ms,
+               uptime_ms = excluded.uptime_ms, entries_ltr = excluded.entries_ltr,
+               entries_rtl = excluded.entries_rtl""",
+        (device, received_ms, *counters),
+    )
+
+
 class TelemetryHandler(BaseHTTPRequestHandler):
     def setup(self):
         self.request.settimeout(5)
@@ -74,11 +116,26 @@ class TelemetryHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        path, _, query = self.path.partition("?")
         if self.path == "/healthz":
             with closing(sqlite3.connect(self.server.database)) as db:
                 db.execute("SELECT 1 FROM latest_telemetry LIMIT 1").fetchone()
             self.send_json(HTTPStatus.OK, {"status": "ok"})
             return
+
+        prefix = "/api/activity/"
+        if path.startswith(prefix):
+            device_id = path.removeprefix(prefix)
+            if DEVICE_ID.fullmatch(device_id):
+                self.send_activity(device_id, query)
+                return
+
+        prefix = "/api/traffic/"
+        if self.path.startswith(prefix):
+            device_id = self.path.removeprefix(prefix)
+            if DEVICE_ID.fullmatch(device_id):
+                self.send_traffic(device_id)
+                return
 
         prefix = "/api/telemetry/"
         device_id = self.path.removeprefix(prefix)
@@ -94,6 +151,45 @@ class TelemetryHandler(BaseHTTPRequestHandler):
             self.send_json(HTTPStatus.NOT_FOUND, {"error": "No reading for this device"})
             return
         self.send_json(HTTPStatus.OK, json.loads(result[0]))
+
+    def send_activity(self, device_id, query):
+        params = parse_qs(query, keep_blank_values=True)
+        after = 0
+        if query:
+            values = params.get("after", [])
+            if set(params) != {"after"} or len(values) != 1 or not re.fullmatch(r"[0-9]{1,15}", values[0]):
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Expected a single millisecond timestamp in after"})
+                return
+            after = int(values[0])
+        now = int(time() * 1000)
+        if after > now:
+            self.send_json(HTTPStatus.CONFLICT, {"error": "Activity cursor is ahead of the server clock"})
+            return
+        with closing(sqlite3.connect(self.server.database)) as db:
+            points = db.execute(
+                """SELECT received_ms, uptime_ms, vehicles, lights FROM road_activity
+                   WHERE device_id = ? AND received_ms >= ? AND received_ms <= ? ORDER BY received_ms""",
+                (device_id, max(now - ACTIVITY_WINDOW_MS, after + 1), now),
+            ).fetchall()
+        self.send_json(HTTPStatus.OK, {"device_id": device_id, "now_ms": now, "points": points})
+
+    def send_traffic(self, device_id):
+        current_hour = int(time() * 1000) // HOUR_MS * HOUR_MS
+        first_hour = current_hour - (TRAFFIC_HOURS - 1) * HOUR_MS
+        with closing(sqlite3.connect(self.server.database)) as db:
+            rows = db.execute(
+                """SELECT hour_ms, entries_ltr, entries_rtl, observed_ms FROM traffic_hours
+                   WHERE device_id = ? AND hour_ms BETWEEN ? AND ? ORDER BY hour_ms""",
+                (device_id, first_hour, current_hour),
+            ).fetchall()
+        self.send_json(HTTPStatus.OK, {
+            "device_id": device_id,
+            "current_hour_ms": current_hour,
+            "hours": [
+                {"hour_ms": hour, "entries_ltr": left, "entries_rtl": right, "observed_ms": observed}
+                for hour, left, right, observed in rows
+            ],
+        })
 
     def do_POST(self):
         if self.path != "/api/telemetry":
@@ -125,11 +221,23 @@ class TelemetryHandler(BaseHTTPRequestHandler):
             return
 
         with closing(sqlite3.connect(self.server.database)) as db, db:
+            received_ms = int(time() * 1000)
             db.execute(
                 """INSERT INTO latest_telemetry (device_id, payload) VALUES (?, ?)
                    ON CONFLICT(device_id) DO UPDATE SET payload = excluded.payload""",
                 (snapshot["device_id"], json.dumps(snapshot, allow_nan=False)),
             )
+            db.execute(
+                """INSERT OR IGNORE INTO road_activity
+                   SELECT ?, ?, ?, ?, ?
+                   WHERE NOT EXISTS (
+                     SELECT 1 FROM traffic_cursor WHERE device_id = ? AND uptime_ms = ?
+                   )""",
+                (snapshot["device_id"], received_ms // 1000 * 1000, snapshot["uptime_ms"],
+                 snapshot["vehicles_on_road"], snapshot["active_lights"], snapshot["device_id"], snapshot["uptime_ms"]),
+            )
+            db.execute("DELETE FROM road_activity WHERE received_ms < ?", (received_ms - ACTIVITY_WINDOW_MS,))
+            record_traffic(db, snapshot, received_ms)
         self.send_response(HTTPStatus.NO_CONTENT)
         self.end_headers()
 
@@ -142,6 +250,23 @@ class TelemetryServer(HTTPServer):
                 """CREATE TABLE IF NOT EXISTS latest_telemetry (
                        device_id TEXT PRIMARY KEY, payload TEXT NOT NULL
                    )"""
+            )
+            db.executescript(
+                """CREATE TABLE IF NOT EXISTS traffic_hours (
+                       device_id TEXT NOT NULL, hour_ms INTEGER NOT NULL,
+                       entries_ltr INTEGER NOT NULL, entries_rtl INTEGER NOT NULL,
+                       observed_ms INTEGER NOT NULL, PRIMARY KEY (device_id, hour_ms)
+                   );
+                   CREATE INDEX IF NOT EXISTS traffic_hours_retention ON traffic_hours (hour_ms);
+                   CREATE TABLE IF NOT EXISTS traffic_cursor (
+                       device_id TEXT PRIMARY KEY, received_ms INTEGER NOT NULL, uptime_ms INTEGER NOT NULL,
+                       entries_ltr INTEGER NOT NULL, entries_rtl INTEGER NOT NULL
+                   );
+                   CREATE TABLE IF NOT EXISTS road_activity (
+                       device_id TEXT NOT NULL, received_ms INTEGER NOT NULL, uptime_ms INTEGER NOT NULL,
+                       vehicles INTEGER NOT NULL, lights INTEGER NOT NULL, PRIMARY KEY (device_id, received_ms)
+                   ) WITHOUT ROWID;
+                   CREATE INDEX IF NOT EXISTS road_activity_retention ON road_activity (received_ms);"""
             )
         super().__init__(("127.0.0.1", port), TelemetryHandler)
 
