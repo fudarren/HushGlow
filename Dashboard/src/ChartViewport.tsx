@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { chartWindow, type ChartRange } from './traffic.ts';
 
-export function useChartViewport(bounds: ChartRange, minimum: number, initialDuration?: number, wheelZoom = true) {
+export function useChartViewport(bounds: ChartRange, minimum: number, defaultDuration?: number, wheelZoom = true) {
   const [view, setView] = useState<{ duration: number; end?: number } | undefined>(() =>
-    initialDuration === undefined ? undefined : { duration: initialDuration });
+    defaultDuration === undefined ? undefined : { duration: defaultDuration });
   const plot = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: number; x: number; end: number; duration: number }>(undefined);
   const available = bounds.end - bounds.start;
@@ -17,11 +17,12 @@ export function useChartViewport(bounds: ChartRange, minimum: number, initialDur
   const duration = range.end - range.start;
   const canZoomIn = duration > minimum;
   const canPan = duration < available;
+  const defaultRange = chartWindow(bounds, defaultDuration ?? available, minimum);
 
   const reset = useCallback(() => {
     drag.current = undefined;
-    setView(undefined);
-  }, []);
+    setView(defaultDuration === undefined ? undefined : { duration: defaultDuration });
+  }, [defaultDuration]);
 
   function zoom(factor: number, anchor?: number) {
     setView((current) => {
@@ -80,7 +81,7 @@ export function useChartViewport(bounds: ChartRange, minimum: number, initialDur
   }
 
   return {
-    range, duration, canZoomIn, canPan, canReset: view !== undefined, reset, zoom,
+    range, duration, canZoomIn, canPan, canReset: range.start !== defaultRange.start || range.end !== defaultRange.end, reset, zoom,
     plotProps: {
       ref: plot, tabIndex: 0, onPointerDown, onPointerMove, onLostPointerCapture, onKeyDown,
       className: `touch-pan-y select-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-700 ${canPan ? 'cursor-grab active:cursor-grabbing' : ''}`,
@@ -104,7 +105,7 @@ export function ChartZoomControls({ canPan, canZoomIn, canReset, zoom, reset }: 
         </button>
       ))}
       <button type="button" className={iconButton} aria-label="Reset chart view"
-        title="Reset chart view" disabled={!canReset} onClick={reset}>
+        title="Return to the latest view" disabled={!canReset} onClick={reset}>
         <svg aria-hidden="true" viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
           <path d="M4 4v5h5 M4.7 9a7.5 7.5 0 1 1 .2 6.5" />
         </svg>

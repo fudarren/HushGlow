@@ -2,12 +2,12 @@ import { useEffect, useState } from 'react';
 import type { ActivityHistory, TelemetrySource } from './telemetry.ts';
 import { mergeActivity } from './traffic.ts';
 
-export function useActivityHistory(load: TelemetrySource['loadActivity'], running: boolean) {
+export function useActivityHistory(load: TelemetrySource['loadActivity']) {
   const [history, setHistory] = useState<ActivityHistory>();
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!running || !load) return;
+    if (!load) return;
     const subscription = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cursor: number | undefined;
@@ -33,7 +33,7 @@ export function useActivityHistory(load: TelemetrySource['loadActivity'], runnin
       subscription.abort();
       clearTimeout(timer);
     };
-  }, [load, running]);
+  }, [load]);
 
   return { history, error };
 }

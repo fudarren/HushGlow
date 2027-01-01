@@ -45,7 +45,7 @@ No file uploads or redeployment are needed for each session. Run these commands 
    npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
    ```
 
-5. Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/). Verify that the header shows Google Cloud VM · Device: vm-check. Once the firmware is uploading, use its device ID in place of `vm-check` and restart Vite.
+5. Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/) and verify that the **Live overview** shows readings. Once the firmware is uploading, use its device ID in place of `vm-check` and restart Vite.
 
 ### Stop a session
 
@@ -175,7 +175,7 @@ The tunnel for the dashboard must run on the same computer as Vite, not in Cloud
    npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
    ```
 
-4. Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/). Look for **Google Cloud VM · Device: vm-check**, **1** vehicle on the road, and **1 / 3** streetlights on. The view stays unchanged until a newer reading for that device arrives. When firmware uploads are ready, set `VITE_TELEMETRY_DEVICE_ID` to the firmware device ID and restart Vite.
+4. Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/). Look for **1** vehicle on the road and **1 / 3** streetlights on in **Live overview**. Those values stay unchanged until a newer reading for that device arrives. When firmware uploads are ready, set `VITE_TELEMETRY_DEVICE_ID` to the firmware device ID and restart Vite.
 
 Vite proxies the latest-reading and hourly-traffic URLs to the local SSH tunnel. The browser does not need Google credentials or a direct network connection to the VM. If the dashboard reports a connection error, check the tunnel window and rerun the `curl.exe` command. Use Ctrl+C in each window to stop Vite and the tunnel when finished. This does not stop the VM or backend.
 
@@ -226,7 +226,7 @@ The [ESP32 sketch](../Firmware/HushGlow_With_WIFI.ino) already acquires readings
    npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
    ```
 
-3. Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/) and check that the header shows **Google Cloud VM** and the ESP32's device ID. Have your teammate trigger a vehicle pass or check that the chart's uptime advances. If the dashboard says there is no reading for the device, check the device ID and confirm that the bridge logged a successful upload. Both computers can use their own loopback port `18080`; they do not have to be on the same Wi-Fi network.
+3. Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/) and verify that the **Live overview** shows readings. Have your teammate trigger a vehicle pass and watch for a change in **Road status** or **Road activity**. If the dashboard says there is no reading for the device, check the device ID and confirm that the bridge logged a successful upload. Both computers can use their own loopback port `18080`; they do not have to be on the same Wi-Fi network.
 
 ### Troubleshoot by sending one Serial reading manually
 
@@ -262,7 +262,7 @@ This checks a real device reading over USB using the existing private setup. It 
    npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
    ```
 
-   Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/) and compare the device ID, vehicle count, and streetlight count with the posted JSON. For a live update check, leave Vite running and repeat step 4 in another PowerShell window with a newer line from the same ESP32. The chart needs distinct readings with increasing `uptime_ms` to draw a trend.
+   Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/) and compare the vehicle and streetlight counts with the posted JSON. For a live update check, leave Vite running and repeat step 4 in another PowerShell window with a newer line from the same ESP32. The chart needs distinct readings with increasing `uptime_ms` to draw a trend.
 
 ### What remains for direct Wi-Fi uploads
 

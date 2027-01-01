@@ -138,12 +138,12 @@ function HourlyCounts({ hours }: { hours: readonly TrafficHour[] }) {
   );
 }
 
-export function TrafficTrends({ load, running }: { load: TelemetrySource['loadTraffic']; running: boolean }) {
+export function TrafficTrends({ load }: { load: TelemetrySource['loadTraffic'] }) {
   const [history, setHistory] = useState<TrafficHistory>();
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!running || !load) return;
+    if (!load) return;
     const subscription = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = async () => {
@@ -164,7 +164,7 @@ export function TrafficTrends({ load, running }: { load: TelemetrySource['loadTr
       subscription.abort();
       clearTimeout(timer);
     };
-  }, [load, running]);
+  }, [load]);
 
   const stats = history && trafficSummary(history);
   const peak = stats?.peaks[0];
@@ -181,7 +181,7 @@ export function TrafficTrends({ load, running }: { load: TelemetrySource['loadTr
       </div>
       {!load && <p className="mt-3 text-sm text-slate-600">Hourly history is available when connected to the VM.</p>}
       {error && <p className="mt-3 text-sm leading-relaxed text-red-800" role="status">{error}{stats && ' Showing the last loaded history.'}</p>}
-      {load && !error && !stats && <p className="mt-3 text-sm text-slate-600">{running ? 'Loading traffic history…' : 'History updates paused.'}</p>}
+      {load && !error && !stats && <p className="mt-3 text-sm text-slate-600">Loading traffic history…</p>}
       {stats && !stats.coveredMs && (
         <p className="mt-3 text-sm text-slate-600">No hourly history yet. Counts start once the VM receives consecutive readings.</p>
       )}

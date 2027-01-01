@@ -27,12 +27,12 @@ function Metric({ label, value, unit, detail, accent = false }: {
   );
 }
 
-function ActivityChart({ recent, load, running, deviceId }: {
-  recent: readonly ActivitySample[]; load: TelemetrySource['loadActivity']; running: boolean; deviceId: string;
+function ActivityChart({ recent, load, deviceId }: {
+  recent: readonly ActivitySample[]; load: TelemetrySource['loadActivity']; deviceId: string;
 }) {
   const clipId = useId();
   const hintId = useId();
-  const { history, error } = useActivityHistory(load, running);
+  const { history, error } = useActivityHistory(load);
   const stored = history?.device_id === deviceId ? history : undefined;
   const readings = stored?.points ?? recent;
   const points = useMemo(() => activitySeries(readings), [readings]);
@@ -111,11 +111,9 @@ function ActivityChart({ recent, load, running, deviceId }: {
 export function Dashboard({ source }: { source: TelemetrySource }) {
   const [live, setLive] = useState<{ sample: Telemetry; points: readonly ActivitySample[] }>();
   const [error, setError] = useState<Error | null>(null);
-  const [running, setRunning] = useState(true);
   const sample = live?.sample;
 
   useEffect(() => {
-    if (!running) return;
     return source.subscribe((reading) => {
       const received = Date.now();
       setLive((previous) => {
@@ -127,23 +125,13 @@ export function Dashboard({ source }: { source: TelemetrySource }) {
       });
       setError(null);
     }, setError);
-  }, [running, source]);
+  }, [source]);
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-8 sm:py-12 lg:px-12">
-      <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-4 border-b-2 border-slate-900 pb-5 sm:pb-6">
-        <div>
-          <p className="text-sm font-semibold text-blue-800">HushGlow</p>
-          <h1 className="mt-2 text-3xl font-semibold tracking-tight sm:text-4xl">Road monitoring</h1>
-          <p className="mt-2 wrap-anywhere text-sm text-slate-700">{source.label}{sample && <> &middot; Device: {sample.device_id}</>}</p>
-        </div>
-        <div className="flex items-center gap-3">
-          {!running && <span role="status" className="text-sm text-slate-700">Updates paused</span>}
-          <button type="button" onClick={() => setRunning((value) => !value)}
-            className="min-h-11 cursor-pointer border border-slate-400 px-4 py-2 text-sm hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">
-            {running ? 'Pause updates' : 'Resume updates'}
-          </button>
-        </div>
+      <header className="border-b-2 border-slate-900 pb-5 sm:pb-6">
+        <p className="text-sm font-semibold text-blue-800">HushGlow</p>
+        <h1 className="mt-2 text-3xl font-semibold tracking-tight sm:text-4xl">Road monitoring</h1>
       </header>
 
       {error && (
@@ -154,7 +142,7 @@ export function Dashboard({ source }: { source: TelemetrySource }) {
       )}
       {!sample && !error && (
         <p role="status" className="mt-4 text-sm text-slate-700">
-          {running ? 'Waiting for telemetry.' : 'No readings received yet.'}
+          Waiting for telemetry.
         </p>
       )}
       {sample && live && (
@@ -171,12 +159,12 @@ export function Dashboard({ source }: { source: TelemetrySource }) {
               detail="vs. always on" />
           </dl>
           <div className="mt-4 grid gap-4 sm:mt-5 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
-            <ActivityChart key={sample.device_id} recent={live.points} load={source.loadActivity} running={running} deviceId={sample.device_id} />
+            <ActivityChart key={sample.device_id} recent={live.points} load={source.loadActivity} deviceId={sample.device_id} />
             <RoadStatus sample={sample} />
           </div>
         </section>
       )}
-      <TrafficTrends load={source.loadTraffic} running={running} />
+      <TrafficTrends load={source.loadTraffic} />
     </main>
   );
 }
