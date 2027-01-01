@@ -1,0 +1,17 @@
+[Unit]
+Description=HushGlow MQTT subscriber
+After=network-online.target hushglow-telemetry.service
+Wants=network-online.target hushglow-telemetry.service
+
+[Service]
+EnvironmentFile=/etc/hushglow-mqtt.env
+ExecStart=/opt/hushglow/mqtt-venv/bin/python -B /opt/hushglow/mqtt_bridge.py
+Restart=on-failure
+RestartSec=5
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -15,7 +15,7 @@ The project aims to reduce unnecessary lighting energy consumption while maintai
 - **Clearance-confirmed counting:** Registers a vehicle only after a valid entry sequence and clearance of the inner sensor; exit counting requires clearance of the outer sensor.
 - **Fault recovery:** Cancels incomplete, repeated or ambiguous sensor sequences without resetting existing vehicle counts.
 - **Energy estimation:** Tracks estimated LED power consumption, cumulative energy and savings against continuous full-brightness operation.
-- **Telemetry snapshots:** Prints periodic JSON readings to Serial. Cloud uploads are planned.
+- **Telemetry snapshots:** Prints periodic JSON readings to Serial. The ESP32 can also publish them over MQTT with TLS.
 
 ## System Architecture
 
@@ -25,13 +25,15 @@ flowchart LR
     ESP --> LED["3 LED streetlights"]
     ESP --> T["Telemetry snapshots"]
     T --> S["Serial Monitor"]
-    T -.-> C["Private development ingestion endpoint"]
+    T --> B["MQTT broker over TLS"]
+    B --> M["VM subscriber"]
+    M --> C["Private development ingestion endpoint"]
     C --> D["SQLite on the development VM"]
     D --> R["Private dashboard read endpoint"]
-    R -.-> W["React monitoring dashboard"]
+    R --> W["React monitoring dashboard"]
 ```
 
-Solid arrows show paths available now. Dashed arrows show the planned cloud integration. The ESP32 lighting controller operates independently of internet connectivity.
+The ESP32 lighting controller operates independently of internet connectivity.
 
 ## Hardware Components
 
@@ -124,8 +126,8 @@ The baseline assumes all three LEDs remain on continuously for the same observat
 | Firmware | Arduino C/C++ |
 | Connectivity | Wi-Fi |
 | Data format | JSON |
-| Communication | Serial; HTTPS REST API planned |
-| Cloud platform | Google Cloud Platform (GCP) — integration pending |
+| Communication | Serial and MQTT over TLS |
+| Cloud platform | Google Cloud Platform (GCP) |
 | Monitoring dashboard | React, TypeScript and Tailwind CSS |
 
 ## Repository Structure
@@ -184,7 +186,7 @@ No additional third-party Arduino libraries are required by the supplied firmwar
 
 1. Clone or download the repository.
 2. Assemble the circuit according to the pin configuration above.
-3. Copy `Firmware/config.example.h` to `Firmware/config.h`. Open `Firmware/HushGlow_With_WIFI.ino` in Arduino IDE and keep the configuration header with the sketch.
+3. Copy `Firmware/HushGlow_With_WIFI/config.example.h` to `Firmware/HushGlow_With_WIFI/config.h`. Open `Firmware/HushGlow_With_WIFI/HushGlow_With_WIFI.ino` in Arduino IDE and keep the configuration header with the sketch.
 4. Select the appropriate ESP32 board and serial port.
 5. Upload the firmware and open the Serial Monitor at **115200 baud**.
 6. With the road initially empty, test the sensor sequences in both directions.
@@ -193,7 +195,7 @@ The firmware runs in standalone mode by default. No Wi-Fi credentials or cloud c
 
 ### 3. Test Wi-Fi Connectivity (Optional)
 
-Set `WIFI_ENABLED`, `WIFI_SSID` and `WIFI_PASSWORD` in `Firmware/config.h`. The sketch reports Wi-Fi connectivity in its Serial snapshots. Leave `CLOUD_ENABLED` off: the upload function is a placeholder.
+Set `WIFI_ENABLED`, `WIFI_SSID` and `WIFI_PASSWORD` in `Firmware/HushGlow_With_WIFI/config.h`. The sketch reports Wi-Fi connectivity in its Serial snapshots. For MQTT, follow the [broker and firmware setup](./Cloud/README.md#direct-mqtt-uploads).
 
 **Never commit `config.h`, Wi-Fi credentials, device tokens or service-account private keys to GitHub.** Keep credentials out of the frontend as well.
 
@@ -212,7 +214,7 @@ The firmware captures a telemetry snapshot approximately once per second.
 | Energy and savings | Estimated instantaneous power, cumulative energy and savings |
 | Device status | Device ID, uptime and Wi-Fi status |
 
-The dashboard uses these field names for traffic flow, occupancy, lighting activity and estimated energy efficiency. See `buildTelemetry` in the [ESP32 sketch](./Firmware/HushGlow_With_WIFI.ino) for the firmware JSON format.
+The dashboard uses these field names for traffic flow, occupancy, lighting activity and estimated energy efficiency. See `buildTelemetry` in the [ESP32 sketch](./Firmware/HushGlow_With_WIFI/HushGlow_With_WIFI.ino) for the firmware JSON format.
 
 ## Validation and Limitations
 
@@ -236,5 +238,5 @@ Physical ESP32 testing and live GCP endpoint validation are still required.
 | Private ingestion and latest-reading storage | Implemented |
 | Dashboard access to the private VM | Implemented for local development through IAP |
 | USB firmware telemetry forwarding | Implemented; physical ESP32 verification pending |
-| Direct Wi-Fi firmware uploads | Planned |
+| Direct Wi-Fi MQTT uploads | Implemented; board-to-broker verification pending |
 

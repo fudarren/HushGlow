@@ -2,7 +2,7 @@
 
 This service runs on the HushGlow development VM using Python 3 and SQLite. It binds to `127.0.0.1:8080` only. It has no application authentication or TLS, so keep it private and use SSH through Identity-Aware Proxy (IAP). Do not open a firewall port or forward it to a public web server.
 
-The service stores the latest accepted snapshot and hourly traffic totals on the VM's persistent disk, so stopping and restarting the VM does not erase them. The VM does not receive readings while stopped. The API window is the current UTC hour plus the previous 23, based on the clock when you request it: older buckets age out and downtime shows as missing coverage, not zero traffic. Closing the dashboard alone does not affect collection while the VM is running and the USB bridge is still sending. Send readings in device order.
+The service stores the latest accepted snapshot and hourly traffic totals on the VM's persistent disk, so stopping and restarting the VM does not erase them. The VM does not receive readings while stopped. The API window is the current UTC hour plus the previous 23, based on the clock when you request it: older buckets age out and downtime shows as missing coverage, not zero traffic. Closing the dashboard alone does not affect collection while the VM is running and the active MQTT or USB bridge is still sending. Send readings in device order.
 
 ## Start and stop after initial setup
 
@@ -264,13 +264,51 @@ This checks a real device reading over USB using the existing private setup. It 
 
    Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/) and compare the vehicle and streetlight counts with the posted JSON. For a live update check, leave Vite running and repeat step 4 in another PowerShell window with a newer line from the same ESP32. The chart needs distinct readings with increasing `uptime_ms` to draw a trend.
 
-### What remains for direct Wi-Fi uploads
+### Direct MQTT uploads
 
-These steps are not needed for USB operation.
+The ESP32 sends one JSON snapshot per second over MQTT 3.1.1 with TLS, QoS 0 and retain off. The VM subscriber forwards each fresh snapshot to the telemetry API on loopback. Offline readings can be missed. Run one ingestion path per device to keep readings in order.
 
-1. **Agree on the device-facing endpoint with the VM owner.** The VM has no public IP, and the development HTTP service listens only on `127.0.0.1`. Neither that address nor the laptop's IAP tunnel URL works as `CLOUD_ENDPOINT` on the board. Do not expose this service directly or open port 8080. Direct uploads need a separate, authenticated HTTPS endpoint that the ESP32 can reach and that forwards authorized writes to the private backend.
-2. **Implement the upload in the firmware.** In coordination with the firmware teammate, update `publishToCloud()` to POST the JSON from `buildTelemetry()` with `Content-Type: application/json`. Use the device authentication agreed for the HTTPS endpoint, verify its server certificate, and keep credentials in the ignored `Firmware/config.h`. Keep network requests and retries from blocking lighting control. The backend expects the complete snapshot without renaming fields and returns `204` on success.
-3. **Verify on the board.** Use the actual firmware `device_id` in `VITE_TELEMETRY_DEVICE_ID`. Trigger a vehicle pass and confirm consecutive snapshots arrive on the VM and the dashboard updates without manual posts. No dashboard code change is needed if the payload format stays the same.
+**GCP partner**
+
+1. Provide a TLS MQTT broker reachable from the board's Wi-Fi and from the VM. A managed broker works with the private VM when the VM has outbound access to it. Keep the existing HTTP API bound to loopback.
+2. Create a device account with publish access only to `hushglow/hushglow-01/telemetry` and a separate VM account with subscribe access to that topic. Give the board owner the broker DNS name, TLS port (default 8883), topic, issuing root CA in PEM format, and device credentials through a private channel.
+3. After deploying the existing telemetry service, copy `mqtt_bridge.py` and `hushglow-mqtt.service` from this directory to the VM. From the directory containing the copies, run:
+
+   ```bash
+   sudo install -m 0644 mqtt_bridge.py /opt/hushglow/mqtt_bridge.py
+   sudo install -m 0644 hushglow-mqtt.service /etc/systemd/system/
+   sudo python3 -m venv /opt/hushglow/mqtt-venv
+   sudo /opt/hushglow/mqtt-venv/bin/pip install paho-mqtt==2.1.0
+   sudo install -m 0600 /dev/null /etc/hushglow-mqtt.env
+   sudoedit /etc/hushglow-mqtt.env
+   ```
+
+   Install the distribution's Python venv package first if needed. Create the environment file once. Enter the subscriber account details:
+
+   ```ini
+   MQTT_HOST=your-broker-hostname
+   MQTT_PORT=8883
+   MQTT_USERNAME=your-vm-subscriber
+   MQTT_PASSWORD="your-subscriber-password"
+   DEVICE_ID=hushglow-01
+   MQTT_TOPIC=hushglow/hushglow-01/telemetry
+   ```
+
+   For a private CA, also set `MQTT_CA_FILE` to the path of its service-readable PEM file. Otherwise the subscriber uses the VM's system trust store.
+
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now hushglow-mqtt
+   sudo journalctl -u hushglow-mqtt -n 20 --no-pager
+   ```
+
+**Board owner**
+
+In `Firmware/HushGlow_With_WIFI/config.h`, set `WIFI_ENABLED` and `CLOUD_ENABLED` to true. Fill in Wi-Fi credentials and the device's MQTT settings from the partner. Put the full PEM certificate, including its boundary lines, inside a C++ raw string such as `R"PEM(...)PEM"` for `MQTT_ROOT_CA`. The board needs DNS and network time for TLS. Flash the sketch and look for `MQTT connected` on Serial.
+
+**Acceptance check**
+
+Stop the laptop USB bridge, power the ESP32 from a separate USB supply with Wi-Fi enabled, and trigger a sensor. On the VM, run `curl -fsS http://127.0.0.1:8080/api/telemetry/hushglow-01` twice a few seconds apart. Verify advancing `uptime_ms` and the expected change in traffic counts. Select `hushglow-01` in the dashboard configuration.
 
 ## Enable traffic trends on an existing VM
 

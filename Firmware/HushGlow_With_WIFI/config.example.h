@@ -14,14 +14,15 @@ const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 
 // ================= GCP CONFIGURATION =================
 
-// Reserved for future GCP integration.
 const bool CLOUD_ENABLED = false;
 
-const char* CLOUD_ENDPOINT = "YOUR_HTTPS_ENDPOINT";
-const char* CLOUD_DEVICE_TOKEN = "YOUR_DEVICE_TOKEN";
-
-// Trusted TLS certificate, if required by the implementation.
-const char* CLOUD_ROOT_CA = "";
+// MQTT over TLS. Use the broker DNS name and the issuing CA in PEM format.
+const char* MQTT_HOST = "";
+const uint16_t MQTT_PORT = 8883;
+const char* MQTT_USERNAME = "";
+const char* MQTT_PASSWORD = "";
+const char* MQTT_TOPIC = "hushglow/hushglow-01/telemetry";
+const char* MQTT_ROOT_CA = "";
 
 // ================= COMMUNICATION SETTINGS =================
 

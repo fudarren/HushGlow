@@ -1,6 +1,9 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
+#include <atomic>
+#include <time.h>
+#include <mqtt_client.h>
 #include "config.h"
 
 // ================= HARDWARE CONFIGURATION =================
@@ -502,25 +505,65 @@ bool buildTelemetry(char *payload, size_t size,
   return length >= 0 && (size_t)length < size;
 }
 
-// ================= FUTURE GCP INTEGRATION =================
+// ================= MQTT TELEMETRY =================
 
-void publishToCloud(const char *payload) {
+esp_mqtt_client_handle_t mqttClient = nullptr;
+std::atomic<bool> mqttConnected{false};
 
-  if (!CLOUD_ENABLED || !wifiConnected) {
+void onMqttEvent(void *, esp_event_base_t, int32_t eventId, void *) {
+  if (eventId == MQTT_EVENT_CONNECTED || eventId == MQTT_EVENT_DISCONNECTED) {
+    mqttConnected = eventId == MQTT_EVENT_CONNECTED;
+    Serial.println(mqttConnected ? "MQTT connected" : "MQTT disconnected");
+  }
+}
+
+void maintainMqtt(unsigned long now) {
+  if (!CLOUD_ENABLED || !wifiConnected || mqttClient) return;
+  static bool configured = MQTT_HOST[0] && MQTT_PORT && MQTT_USERNAME[0] &&
+                           MQTT_PASSWORD[0] && MQTT_ROOT_CA[0] && MQTT_TOPIC[0];
+  if (!configured) {
+    static bool reported = false;
+    if (!reported) Serial.println("MQTT settings missing in config.h");
+    reported = true;
     return;
   }
 
-  // TODO: Implement secure HTTPS communication.
-  //
-  // 1. Connect to CLOUD_ENDPOINT.
-  // 2. Authenticate using CLOUD_DEVICE_TOKEN.
-  // 3. Validate the server TLS certificate.
-  // 4. Send JSON payload.
-  // 5. Check server response.
-  //
-  // Cloud communication will be implemented later.
+  static bool clockStarted = false;
+  if (!clockStarted) {
+    configTime(0, 0, "time.google.com", "pool.ntp.org");
+    Serial.println("MQTT waiting for network time for TLS");
+    clockStarted = true;
+  }
+  if (time(nullptr) < 1704067200) return;  // Clock still near its reset value.
 
-  (void)payload;
+  static unsigned long lastAttempt = 0;
+  if (lastAttempt && now - lastAttempt < WIFI_RETRY_INTERVAL) return;
+  lastAttempt = now;
+  esp_mqtt_client_config_t config{};
+  config.broker.address.hostname = MQTT_HOST;
+  config.broker.address.port = MQTT_PORT;
+  config.broker.address.transport = MQTT_TRANSPORT_OVER_SSL;
+  config.broker.verification.certificate = MQTT_ROOT_CA;
+  config.credentials.client_id = DEVICE_ID;
+  config.credentials.username = MQTT_USERNAME;
+  config.credentials.authentication.password = MQTT_PASSWORD;
+  config.session.protocol_ver = MQTT_PROTOCOL_V_3_1_1;
+  config.outbox.limit = 2048;
+  mqttClient = esp_mqtt_client_init(&config);
+  if (mqttClient &&
+      esp_mqtt_client_register_event(mqttClient, MQTT_EVENT_ANY, onMqttEvent, nullptr) == ESP_OK &&
+      esp_mqtt_client_start(mqttClient) == ESP_OK) return;
+  if (mqttClient) esp_mqtt_client_destroy(mqttClient);
+  mqttClient = nullptr;
+  Serial.println("MQTT startup failed, will retry");
+}
+
+void publishToCloud(const char *payload) {
+  if (!mqttConnected || !wifiConnected) return;
+  // The MQTT task handles socket I/O and reconnects outside the sensor loop.
+  if (esp_mqtt_client_enqueue(mqttClient, MQTT_TOPIC, payload, 0, 0, 0, true) < 0) {
+    Serial.println("MQTT skipped snapshot: send queue unavailable");
+  }
 }
 
 void sendTelemetry(unsigned long now) {
@@ -536,7 +579,6 @@ void sendTelemetry(unsigned long now) {
   // Local monitoring.
   Serial.println(payload);
 
-  // Future cloud monitoring.
   publishToCloud(payload);
 }
 
@@ -594,6 +636,7 @@ void loop() {
   updateLights(now);
 
   maintainWiFi(now);
+  maintainMqtt(now);
 
   if (now - lastStatus >= TELEMETRY_INTERVAL) {
 
