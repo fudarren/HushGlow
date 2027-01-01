@@ -2,7 +2,7 @@
 
 This service runs on the HushGlow development VM using Python 3 and SQLite. It binds to `127.0.0.1:8080` only. It has no application authentication or TLS, so keep it private and use SSH through Identity-Aware Proxy (IAP). Do not open a firewall port or forward it to a public web server.
 
-The service stores the latest accepted snapshot for each device, including across service restarts. It does not store chart history or sort delayed uploads. Send readings in device order.
+The service stores the latest accepted snapshot and hourly traffic totals on the VM's persistent disk, so stopping and restarting the VM does not erase them. The VM does not receive readings while stopped. The API window is the current UTC hour plus the previous 23, based on the clock when you request it: older buckets age out and downtime shows as missing coverage, not zero traffic. Closing the dashboard alone does not affect collection while the VM is running and the USB bridge is still sending. Send readings in device order.
 
 ## Start and stop after initial setup
 
@@ -177,7 +177,7 @@ The tunnel for the dashboard must run on the same computer as Vite, not in Cloud
 
 4. Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/). Look for **Google Cloud VM · Device: vm-check**, **1** vehicle on the road, and **1 / 3** streetlights on. The view stays unchanged until a newer reading for that device arrives. When firmware uploads are ready, set `VITE_TELEMETRY_DEVICE_ID` to the firmware device ID and restart Vite.
 
-Vite proxies only the reading URL to the local SSH tunnel. The browser does not need Google credentials or a direct network connection to the VM. If the dashboard reports a connection error, check the tunnel window and rerun the `curl.exe` command. Use Ctrl+C in each window to stop Vite and the tunnel when finished. This does not stop the VM or backend.
+Vite proxies the latest-reading and hourly-traffic URLs to the local SSH tunnel. The browser does not need Google credentials or a direct network connection to the VM. If the dashboard reports a connection error, check the tunnel window and rerun the `curl.exe` command. Use Ctrl+C in each window to stop Vite and the tunnel when finished. This does not stop the VM or backend.
 
 ## Firmware handoff: ESP32 to VM to dashboard
 
@@ -272,6 +272,63 @@ These steps are not needed for USB operation.
 2. **Implement the upload in the firmware.** In coordination with the firmware teammate, update `publishToCloud()` to POST the JSON from `buildTelemetry()` with `Content-Type: application/json`. Use the device authentication agreed for the HTTPS endpoint, verify its server certificate, and keep credentials in the ignored `Firmware/config.h`. Keep network requests and retries from blocking lighting control. The backend expects the complete snapshot without renaming fields and returns `204` on success.
 3. **Verify on the board.** Use the actual firmware `device_id` in `VITE_TELEMETRY_DEVICE_ID`. Trigger a vehicle pass and confirm consecutive snapshots arrive on the VM and the dashboard updates without manual posts. No dashboard code change is needed if the payload format stays the same.
 
+## Enable traffic trends on an existing VM
+
+This backend update enables hourly trends and the 24-hour road-activity line chart. It uses the existing SQLite disk, preserves the latest readings and does not require changes to the firmware, USB bridge, firewall, or service unit. The line chart stores at most one occupancy/light reading per second per device and starts collecting after the update; the existing hourly totals cannot backfill it. Restarting the service briefly interrupts reads and uploads, so coordinate with the firmware teammate.
+
+Run these steps in **local PowerShell** from the repository root, using the branch that contains the updated dashboard and [backend](./telemetry_server.py). Keep the same PowerShell window open so the staging and backup paths are available. Stop if a step fails.
+
+1. If the VM is stopped, start it. If IAP SSH fails just after boot, wait a minute and retry.
+
+   ```powershell
+   gcloud.cmd compute instances start hushglow-dev --project=project-519404 --zone=us-central1-a
+   ```
+
+2. Upload directly over IAP and verify the checksum. The unique name avoids Cloud Shell's `_(1)` suffixes. Do not delete the previously installed file or the database.
+
+   ```powershell
+   $iap = @('--project=project-519404', '--zone=us-central1-a', '--tunnel-through-iap')
+   $stage = "telemetry_server.update-$([guid]::NewGuid().ToString('N')).py"
+   $local = '.\Cloud\telemetry_server.py'
+   gcloud.cmd compute scp $local "hushglow-dev:$stage" @iap
+   if ($LASTEXITCODE -ne 0) { throw 'Upload failed.' }
+
+   $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $local).Hash
+   $remoteHash = gcloud.cmd compute ssh hushglow-dev @iap --command "sha256sum $stage"
+   if ($LASTEXITCODE -ne 0 -or $remoteHash -notmatch "^$hash\s") { throw 'Uploaded file checksum did not match.' }
+   ```
+
+3. Back up the installed backend, replace it, and restart the service. Keep the backup path in case you need to roll back.
+
+   ```powershell
+   $live = '/opt/hushglow/telemetry_server.py'
+   $next = "/opt/hushglow/$stage"
+   $backup = "${next}.bak"
+   Write-Host "Rollback copy: $backup"
+   gcloud.cmd compute ssh hushglow-dev @iap --command "sudo -n test ! -e $backup && sudo -n cp -p $live $backup && sudo -n install -m 0644 $stage $next && sudo -n mv -T $next $live && sudo -n systemctl restart hushglow-telemetry"
+   ```
+
+4. Verify from the VM without opening a tunnel for the dashboard. Replace `hushglow-01` if your device uses a different ID.
+
+   ```powershell
+   gcloud.cmd compute ssh hushglow-dev @iap --command 'systemctl is-active hushglow-telemetry && curl -fsS http://127.0.0.1:8080/healthz && echo && curl -fsS http://127.0.0.1:8080/api/traffic/hushglow-01'
+   ```
+
+   Expect `active`, `{"status": "ok"}`, and JSON with `device_id`, `current_hour_ms`, and `hours`. An empty `hours` array is normal until consecutive ESP32 snapshots arrive.
+
+   Verify the line-chart endpoint too: `gcloud.cmd compute ssh hushglow-dev @iap --command 'curl -fsS http://127.0.0.1:8080/api/activity/hushglow-01'`. Expect `device_id`, `now_ms`, and `points`. The point list starts empty until the ESP32 sends new readings.
+
+   After both checks pass, remove only the staging file: `gcloud.cmd compute ssh hushglow-dev @iap --command "rm -- $stage"`. Keep the rollback copy and start the updated dashboard for the same device.
+
+   If the restart or verification fails after the new file is installed, restore the backup and check service health:
+
+   ```powershell
+   gcloud.cmd compute ssh hushglow-dev @iap --command "sudo -n cp -p $backup $next && sudo -n mv -T $next $live && sudo -n systemctl restart hushglow-telemetry"
+   gcloud.cmd compute ssh hushglow-dev @iap --command 'systemctl is-active hushglow-telemetry && curl -fsS http://127.0.0.1:8080/healthz'
+   ```
+
+Hourly counts use increases in the firmware's directional entry counters, grouped by VM receipt time. Duplicate snapshots are ignored. An interval is counted only when both snapshots land in the same hour, neither the device uptime nor the receipt time advances by more than 10 seconds, and counters do not reset. The dashboard displays the time in the browser's timezone and ranks only completed hours with at least 45 minutes of observed coverage. No data and observed zero traffic are shown separately.
+
 ## HTTP interface
 
 | Request                          | Successful response                                                                                 |
@@ -279,6 +336,8 @@ These steps are not needed for USB operation.
 | `GET /healthz`                   | `200` with `{"status": "ok"}` when the database is readable                                         |
 | `POST /api/telemetry`            | `204` after storing a complete firmware snapshot, sent as `application/json`                        |
 | `GET /api/telemetry/<device_id>` | `200` with the latest firmware snapshot as a JSON object; `404` until the device has sent a reading |
+| `GET /api/traffic/<device_id>`   | `200` with the last 24 hourly buckets that have observations, directional entry totals, and `observed_ms`; hours with no data are omitted |
+| `GET /api/activity/<device_id>`  | `200` with `device_id`, server `now_ms`, and rolling 24-hour `points`: arrays of `[received_ms, uptime_ms, vehicles_on_road, active_lights]`. Optional `?after=<received_ms>` returns only newer points. |
 
 Device IDs may contain ASCII letters, digits, underscores, and hyphens, must start with a letter or digit, and are limited to 64 characters. Requests larger than 8 KiB are rejected. The database lives at `/var/lib/hushglow/telemetry.sqlite3` on the boot disk.
 

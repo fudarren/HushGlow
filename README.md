@@ -161,6 +161,12 @@ For the ESP32 handoff, see [Firmware handoff: ESP32 to VM to dashboard](./Cloud/
 
 The [VM adapter](./Dashboard/src/vmTelemetry.ts) polls `GET /api/telemetry/<device_id>` and validates the response against [`Telemetry`](./Dashboard/src/telemetry.ts). Keep IR and LED flags as numeric `0` or `1`, and `wifi_connected` as a boolean. Send `uptime_ms` in milliseconds, power in watts, energy in watt-hours, and savings as a percentage (0–100). The dashboard converts units for display. Send readings in device order: a lower uptime resets the chart.
 
+The **Live overview** shows the latest vehicle, lighting, and energy readings. **Road status** maps the four sensors and three streetlights onto a top-down diagram of the prototype. It shows sensor and light states, not individual vehicle positions. The **Road activity** line chart keeps updating from the VM, showing local time on a 24-hour clock and a trailing 5-second, time-weighted occupancy average. Live totals and light states are still raw. Drag right to see earlier readings or left to return to newer readings. Scroll over the plot or use the magnifiers to zoom from one minute to 24 hours. Missing readings leave breaks in the lines. The VM starts saving line-chart readings after the backend update; earlier readings cannot be reconstructed from the hourly totals.
+
+**Traffic trends** separately charts the VM's 24 hourly entry totals (including the current hour), 12 hours at a time. Each bar is labeled with its local start time. Grab and drag to browse without changing the zoom. Expand **Hourly counts** for exact directional entries and coverage, separated by local day.
+
+[Enable traffic trends on an existing VM](./Cloud/README.md#enable-traffic-trends-on-an-existing-vm) to collect hourly entry counts, coverage, and the busiest completed hour. History starts at deployment; no earlier data is backfilled.
+
 To use a different backend, implement `TelemetrySource` and pass it as `source` in [`main.tsx`](./Dashboard/src/main.tsx); the views do not need to change. Its `subscribe` method delivers complete readings or display-safe errors and returns a cleanup function to stop I/O and callbacks. Do not expose the private backend directly to the internet; a public deployment needs an authenticated HTTPS entry point.
 
 ## Run the ESP32 Prototype
